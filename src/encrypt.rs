@@ -7,6 +7,24 @@ use rand_chacha::ChaCha20Rng;
 use std::io::{ErrorKind, Write};
 use std::sync::mpsc;
 use std::thread;
+/// The ceiling on the `--max-pad-factor` flag: MAXPAD is a scale factor, so
+/// a typo writes hundreds of gigabytes. DESIGN.md's auto-chosen range is
+/// 0.2..=1.0; a manual factor may obfuscate up to 100x the file size at most.
+const MAX_PAD_FACTOR_CEIL: f32 = 100.0;
+
+/// How much of `PADLEN` to write in one iteration of the pad loop.
+///
+/// `remaining_pad` is a `u64` and the buffer length is a `usize`, so the
+/// minimum has to be taken in `u64`: the result is then bounded by
+/// `buffer_len` and the cast back is lossless at every pointer width.
+/// Casting first -- `min(buffer_len, remaining_pad as usize)` -- truncates on
+/// a 32-bit target, and every multiple of `2^32` truncates to a zero-length
+/// chunk, so the pad loop writes nothing, subtracts nothing and never
+/// terminates.
+pub(crate) fn pad_chunk_len(buffer_len: usize, remaining_pad: u64) -> usize {
+    min(buffer_len as u64, remaining_pad) as usize
+}
+
 pub(crate) fn scromble<R, W>(
     pw: Passphrase,
     max_pad_factor: Option<f32>,
@@ -17,6 +35,14 @@ where
     W: std::io::Write + ?Sized,
     R: std::io::Read + ?Sized,
 {
+    if let Some(factor) = max_pad_factor {
+        if !factor.is_finite() || factor < 0.0 || factor > MAX_PAD_FACTOR_CEIL {
+            return Err(
+                ScrombleError::InvalidPadFactor(factor).into(),
+            );
+        }
+    }
+
     let mut prng = ChaCha20Rng::from_entropy();
     let salt = {
         let mut ret = [0u8; 64];
@@ -35,7 +61,7 @@ where
     };
 
     let (mut cipher, mut mac_state) =
-        RootKey::new(pw, &salt).create_states(nonce.0.clone());
+        RootKey::new(pw, &salt)?.create_states(nonce.0.clone());
 
     let mut write_data =
         |buf: &[u8]| -> Result<(), Box<dyn std::error::Error>> {
@@ -154,7 +180,7 @@ where
     // write out padding
     let mut remaining_pad = pad_len;
     while remaining_pad > 0 {
-        let bytes_to_add = min(buffer.len(), remaining_pad as usize);
+        let bytes_to_add = pad_chunk_len(buffer.len(), remaining_pad);
 
         let buf = &mut buffer[..bytes_to_add];
         buf.fill(0);

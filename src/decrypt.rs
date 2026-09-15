@@ -104,7 +104,7 @@ where
     };
 
     let (cipher, mac_state) =
-        RootKey::new(pw, &salt).create_states(nonce.clone());
+        RootKey::new(pw, &salt)?.create_states(nonce.clone());
 
     reader.rewind()?;
 

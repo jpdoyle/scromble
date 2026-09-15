@@ -1,4 +1,6 @@
 use crate::decrypt::descromble;
+use crate::encrypt::pad_chunk_len;
+use crate::keys::{argon2i_config, argon2id_config, key2b, Key2bTag, RootKey, ROOT_KEY_LEN};
 use crate::encrypt::scromble;
 use crate::keys::Passphrase;
 use quickcheck::Arbitrary;
@@ -10,6 +12,9 @@ use super::*;
 use crate::errors::ScrombleError;
 use crate::decrypt::{HEADER_SIZE, strip_header};
 use std::cmp::min;
+use zeroize::Zeroize;
+use typenum::consts::{U32, U64};
+
 use crate::keys::{Nonce, Salt};
 
 #[derive(Debug, Clone)]
@@ -446,6 +451,308 @@ fn enc_dec_loop(file: ScrombleFile) {
             Err(_) => assert!(bytes_written > correct_size),
         }
     }
+
+    /// Regression: the pad loop only terminates if every chunk it takes out
+    /// of `PADLEN` is non-empty, and the chunk length must therefore never be
+    /// 0 while padding remains -- at any pointer width. The pad buffer is
+    /// 64 KiB and `2^32` is a multiple of it, so the old
+    /// `remaining_pad as usize` reached exactly `2^32` on a 32-bit target,
+    /// truncated to a 0-length chunk, subtracted 0, and spun forever.
+    #[test]
+    fn pad_chunk_len_always_progresses() {
+        let buffer_len = 64 << 10; // the pad buffer used by `scromble`
+        for remaining_pad in [
+            1u64,
+            2,
+            65535,
+            65536,
+            65537,
+            (1 << 32) - 1,
+            1 << 32,
+            (1 << 32) + 1,
+            (1 << 32) + 65536,
+            1 << 33,
+            1 << 40,
+            u64::MAX,
+        ] {
+            let bytes_to_add = pad_chunk_len(buffer_len, remaining_pad);
+            assert!(
+                bytes_to_add > 0,
+                "pad loop makes no progress with {} bytes of padding left",
+                remaining_pad
+            );
+            assert!(bytes_to_add <= buffer_len);
+            assert!(bytes_to_add as u64 <= remaining_pad);
+        }
+    }
+
+    #[quickcheck]
+    fn pad_chunk_len_bounded(buffer_len: u16, remaining_pad: u64) -> quickcheck::TestResult {
+        if remaining_pad == 0 {
+            return quickcheck::TestResult::discard();
+        }
+        let buffer_len = buffer_len as usize + 1;
+        let bytes_to_add = pad_chunk_len(buffer_len, remaining_pad);
+        quickcheck::TestResult::from_bool(
+            0 < bytes_to_add
+                && bytes_to_add <= buffer_len
+                && bytes_to_add as u64 <= remaining_pad,
+        )
+    }
+
+    /// The two Argon2 output lengths and the buffer `RootKey::new` hashes
+    /// into used to be three separate `64` literals in three functions with
+    /// no link between them. Editing one alone -- `Some(64)` -> `Some(32)` in
+    /// `argon2i_config` -- compiled clean under `#![deny(warnings)]` and then
+    /// made `hash_password_into` return `OutputTooLong`, which was unwrapped
+    /// into a process abort on EVERY encrypt and decrypt. They are one
+    /// constant now, and the Argon2 error is returned rather than unwrapped.
+    #[test]
+    fn argon2_output_len_is_the_root_key_length() {
+        crate::keys::RootKey::new(
+            Passphrase("linked-constants".to_owned().into()),
+            &Salt([9u8; 64]),
+        )
+        .unwrap();
+
+        assert_eq!(
+            argon2i_config().output_len(),
+            Some(ROOT_KEY_LEN),
+        );
+        assert_eq!(
+            argon2id_config().output_len(),
+            Some(ROOT_KEY_LEN),
+        );
+    }
+
+    fn hex(bs: &[u8]) -> String {
+        bs.iter().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    // KAT hex vectors, cross-checked two ways: generated from this tree's own
+// implementation, and equal to the vectors an independent BLAKE2b
+// implementation produced for the same key2b inputs.
+const KAT_KEY2B_SEQ_KEY_ARGON2I: &str = concat!(
+    "05105af9280a1dfa18307df5bd392c3b5719ce12185e9c48d1503f64774f6cac",
+    "bb12e74da2ef6f4326000e6be99933649390527a5999071884a49f1b30e8f4c0");
+const KAT_KEY2B_SEQ_KEY_ARGON2ID: &str = concat!(
+    "07d9c1ca56b75383a42c2b685584184a3ea377397e9eb3f1c6188a37c90ef1f2",
+    "7b48ee72a05c8ff5046190a29933beab4e6ee33260e6c1e4b2f3a279a61d47b6");
+const KAT_KEY2B_ROOT_TWO_CHUNKS: &str = concat!(
+    "e7521a60261b72c79952be1f4bccd51107afbaeb3b981f165c971502fea66351",
+    "2a320730458a5305f98a0dd21c136fb0341b327dd429723ae9c76a201bb48472");
+const KAT_KEY2B_KEY7_HMAC: &str = concat!(
+    "9a6a4243c262dafa72cba1cd48450ec24f75a31e464c19853321c479c34afa36",
+    "cd3594eb933a3f80ea29d3bbfd653ac851524859676ab7b928ed6bd3badfaccc");
+const KAT_KEY2B_KEY7_ENCRYPT32: &str = concat!(
+    "0db4f9a3e61195e1ac303b30b8c21c4a3bd99982d59c0f45ca66e647d54740ea");
+
+// Further KAT vectors, generated from this tree's own implementation with
+// fixed salt/nonce stand-ins (see the known-answer tests below).
+const KAT_PASSPHRASE: &str = "scromble KAT passphrase";
+const KAT_PLAINTEXT: &str = "scromble v2 known-answer test vector\n";
+const KAT_ROOT_KEY: &str = concat!(
+    "1a987fa7d0096ee76216f4c58dc573987f874670e82ab23f2d793d8ba5fb979f",
+    "8edc620abb964846aa3d29b049f97cfd764d63c0a4532698d40f8ff2af5ad1b1");
+const KAT_HMAC_KEY: &str = concat!(
+    "9184243b81e69d46043e1ae78fb9355e0898b0fa8614625a0b553c9cbb56fe2d",
+    "cf1a16adb485ed65f1db130dee69508a9c2d2ff278f5cce8ede9f9219d4ca88b");
+const KAT_EK_KEY: &str = concat!(
+    "5c423b80eee05455a7038cbfcab65067e0c28ede7e7d726fc1b533bc6b524265");
+const KAT_MAC: &str = concat!(
+    "2387f478573818fbb75dd2d4b9740f73adb7322ee10ca69b8bb0dd5cebe32d80",
+    "cb778d49a79b56b21894f64f2687dfe97bb6456200ffd5dc56290a2f0670a6e1");
+const KAT_KEYSTREAM: &str = concat!(
+    "72f8d69aa45340bf77c1efad397f9516db7c796c201aabcff7700a962a0ec6ea");
+
+/// `scromble encrypt --max-pad-factor 0` of `KAT_PLAINTEXT` under
+/// `KAT_PASSPHRASE`, taken from this tree's own encryptor.
+const KAT_CIPHERTEXT: &str = concat!(
+    "679c4fca5a918eebe04771045ba9c8b285507c7f5e4dc57ff4ad7a75baeb788cd",
+    "f9def0a87b63e3d921c2581e7f91d5f9cbb7c7bf0d67b4e0a60bcc4d411e10f5",
+    "a7f1aa259296a1001f3573d09671a19055c9e95d2205381c315c534aa09c178f",
+    "1ae6138ac99f4246a7fc1d242168534a72e3bf95525022b0736c553ac3b311ab",
+    "4e33cd473336ad4f177a2c3f2a35644344ab75c4ef575db6c6476f751576ae5a",
+    "6b5267b4f00d23bc1c733f9f91cde607b39a336ee814f393dc79fedb3a7994bc",
+    "3a5bd011a459b4c4dd9af78f0e5417035a25941f567d1abb169fcd22b98ddd62",
+    "c3755f681ae0a179a5a7b2410");
+
+#[allow(dead_code)]
+fn hex2(bs: &[u8]) -> String {
+    bs.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// reverse the hex above
+fn unhex(text: &str) -> Vec<u8> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(text.len() % 2, 0);
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A fixed salt block, standing in for the CSPRNG one.
+fn kat_salt() -> Salt {
+    let mut ret = [0u8; 64];
+    for (i, b) in ret.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(7).wrapping_add(1);
+    }
+    Salt(ret)
+}
+
+/// A fixed nonce, standing in for the CSPRNG one.
+fn kat_nonce() -> Nonce {
+    let mut ret = [0u8; 24];
+    for (i, b) in ret.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(11).wrapping_add(3);
+    }
+    Nonce(ret)
+}
+
+/// Regression: `key2b` used to take an unconstrained `&[&[u8]]` and
+    /// digest the bare concatenation of the chunks, so distinct derivations
+    /// could share a digest once one call site passed a variable-length
+    /// chunk. Every input the signature now admits must map to its own
+    /// digest: the tags are a closed set and the chunks are exactly
+    /// ROOT_KEY_LEN bytes.
+    #[test]
+    fn key2b_is_injective_on_its_inputs() {
+        let key = [7u8; ROOT_KEY_LEN];
+        let chunks = [[0u8; ROOT_KEY_LEN], [1u8; ROOT_KEY_LEN]];
+
+        let mut digests: Vec<Vec<u8>> = vec![];
+        for tag in [
+            Key2bTag::Argon2i,
+            Key2bTag::Argon2id,
+            Key2bTag::Root,
+            Key2bTag::Hmac,
+            Key2bTag::Encrypt,
+        ] {
+            for used in 0..=chunks.len() {
+                let data: Vec<&[u8; ROOT_KEY_LEN]> =
+                    chunks[..used].iter().collect();
+                digests.push(key2b::<U64>(&key, tag, &data).to_vec());
+            }
+        }
+        let derivations = digests.len();
+        digests.sort();
+        digests.dedup();
+        assert_eq!(
+            digests.len(),
+            derivations,
+            "two key2b inputs share a digest"
+        );
+
+        // ...and the derivations DESIGN.md specifies are still exactly the
+        // BLAKE2b digests they have always been, personalization included:
+        // `Key2bTag` folds the tag out of a `&[&[u8]]` slice into a named
+        // first chunk, which is the same byte stream the old call sites fed.
+        let mut seq = [0u8; ROOT_KEY_LEN];
+        for (i, b) in seq.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        assert_eq!(
+            hex(&key2b::<U64>(&seq, Key2bTag::Argon2i, &[])),
+            KAT_KEY2B_SEQ_KEY_ARGON2I,
+        );
+        assert_eq!(
+            hex(&key2b::<U32>(&key, Key2bTag::Encrypt, &[])),
+            KAT_KEY2B_KEY7_ENCRYPT32,
+        );
+    }
+/// Fixes the `key2b` personalization string, the closed tag set, and both
+/// output lengths. These vectors were produced both by this tree and by an
+/// independent BLAKE2b implementation, so drift in any constant above fails
+/// here.
+#[test]
+fn kat_key2b_personalization() {
+    let key7 = [7u8; 64];
+    let mut seq = [0u8; 64];
+    for (i, b) in seq.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    assert_eq!(
+        hex(&key2b::<U64>(&seq, Key2bTag::Argon2i, &[])),
+        KAT_KEY2B_SEQ_KEY_ARGON2I
+    );
+    assert_eq!(
+        hex(&key2b::<U64>(&seq, Key2bTag::Argon2id, &[])),
+        KAT_KEY2B_SEQ_KEY_ARGON2ID
+    );
+    assert_eq!(
+        hex(&key2b::<U64>(
+            &[0u8; 64],
+            Key2bTag::Root,
+            &[&[0u8; 64], &[1u8; 64]]
+        )),
+        KAT_KEY2B_ROOT_TWO_CHUNKS
+    );
+    assert_eq!(
+        hex(&key2b::<U64>(&key7, Key2bTag::Hmac, &[])),
+        KAT_KEY2B_KEY7_HMAC
+    );
+    assert_eq!(
+        hex(&key2b::<U32>(&key7, Key2bTag::Encrypt, &[])),
+        KAT_KEY2B_KEY7_ENCRYPT32
+    );
+}
+
+// Stand-ins running the same key derivations `create_states` performs, so the
+// KAT vectors can be checked without exposing more of RootKey.
+fn kat_create_hmac_key(rk: &RootKey) -> generic_array::GenericArray<u8, U64> {
+    key2b::<U64>(rk.root_key(), Key2bTag::Hmac, &[])
+}
+
+fn kat_create_ek_key(rk: &RootKey) -> generic_array::GenericArray<u8, U32> {
+    key2b::<U32>(rk.root_key(), Key2bTag::Encrypt, &[])
+}
+
+/// Pins the Argon2i/Argon2id cost parameters (DESIGN.md "Argon2 usage") and
+/// the "argon2i"/"argon2id"/"root"/"hmac"/"encrypt" tags: each feeds a `key2b`
+/// call or an Argon2 call whose output is fixed here.
+#[test]
+fn kat_root_key_schedule() {
+    let rk = RootKey::new(Passphrase(KAT_PASSPHRASE.to_owned().into()), &kat_salt()).unwrap();
+    assert_eq!(hex(rk.root_key()), KAT_ROOT_KEY);
+    assert_eq!(hex(kat_create_hmac_key(&rk).as_slice()), KAT_HMAC_KEY);
+    assert_eq!(hex(kat_create_ek_key(&rk).as_slice()), KAT_EK_KEY);
+}
+
+/// Pins the `mac2b` personalization string (which nothing else reaches) and
+/// the keystream the derived encryption key produces.
+#[test]
+fn kat_mac_personalization_and_keystream() {
+    let (mut cipher, mac) = RootKey::new(
+        Passphrase(KAT_PASSPHRASE.to_owned().into()),
+        &kat_salt(),
+    )
+    .unwrap()
+    .create_states(kat_nonce());
+
+    let mut mac = *mac;
+    mac.update(KAT_PLAINTEXT.as_bytes());
+    assert_eq!(hex(mac.finalize().as_bytes()), KAT_MAC);
+
+    let mut keystream = [0u8; 32];
+    cipher.try_apply_keystream(&mut keystream).unwrap();
+    assert_eq!(hex(&keystream), KAT_KEYSTREAM);
+}
+
+/// The end-to-end pin: a file the current encryptor produced must stay
+/// decryptable. Any edit to any of the constants above orphans it, exactly as
+/// it would orphan every file already encrypted.
+#[test]
+fn kat_ciphertext_decrypts() {
+    let ciphertext = unhex(KAT_CIPHERTEXT);
+    let mut plaintext = vec![];
+    descromble(
+        Passphrase(KAT_PASSPHRASE.to_owned().into()),
+        Box::new(std::io::Cursor::new(&ciphertext)),
+        Box::new(&mut plaintext),
+    )
+    .unwrap();
+    assert_eq!(plaintext, KAT_PLAINTEXT.as_bytes());
+}
 
 #[quickcheck]
 fn decrypt_authentic(

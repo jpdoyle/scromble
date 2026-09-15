@@ -7,6 +7,8 @@ pub(crate) enum ScrombleError {
     FileChanged,
     Overflow,
     OutfileIsInfile,
+    KeyDerivation(argon2::Error),
+    InvalidPadFactor(f32),
 }
 
 impl fmt::Display for ScrombleError {
@@ -35,6 +37,16 @@ impl fmt::Display for ScrombleError {
                 write!(
                     f,
                     "The output file is the input file; refusing to destroy it"
+                )
+            }
+            ScrombleError::KeyDerivation(e) => {
+                write!(f, "Key derivation failed: {}", e)
+            }
+            ScrombleError::InvalidPadFactor(factor) => {
+                write!(
+                    f,
+                    "Invalid --max-pad-factor {}: must be between 0 and 100                      (without the flag, the scale is between 0.2 and 1.0)",
+                    factor
                 )
             }
         }
