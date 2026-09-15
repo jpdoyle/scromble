@@ -6,6 +6,7 @@ use core::cmp::min;
 use std::io::{Seek, Write};
 use std::sync::mpsc;
 use std::thread;
+use zeroize::Zeroize;
 
 /// `SB||NB`, the salt block followed by the nonce block. `descromble` reads
 /// the whole header out of the FIRST block the HMAC table hands back, so that
@@ -60,6 +61,25 @@ fn decrypt_length_field(
     Ok(supposed_size)
 }
 
+/// How many bytes of an `available`-byte block still belong to the plaintext.
+///
+/// The recovered plaintext length is a u64 and must not be narrowed to the
+/// pointer width before it is capped: `correct_size as usize` truncates above
+/// 4 GiB on a 32-bit target, which stops the output after
+/// `correct_size mod 2^32` bytes and still reports success. Comparing in u64
+/// and narrowing only the already-capped result is lossless at every pointer
+/// width.
+pub(crate) fn output_amount_to_write(
+    available: u64,
+    correct_size: u64,
+    bytes_written: u64,
+) -> Result<u64, ScrombleError> {
+    let remaining = correct_size
+        .checked_sub(bytes_written)
+        .ok_or(ScrombleError::Overflow)?;
+    Ok(min(available, remaining))
+}
+
 pub(crate) fn descromble<R, W>(
     pw: Passphrase,
     mut reader: Box<R>,
@@ -93,13 +113,14 @@ where
     let mut cipher = cipher;
 
     let mut correct_size = 0;
-    let mut bytes_written = 0;
+    let mut bytes_written = 0u64;
 
     if let Some(mut buf) = mac_table.next(vec![])? {
         let payload = strip_header(&mut buf, &salt, &nonce)?;
 
+        let supposed_size;
         {
-            let supposed_size =
+            supposed_size =
                 decrypt_length_field(&mut cipher, total_size, &mut last_8)?;
             // DESIGN.md, decryption pass 2:
             //     length(PT) := min(supposed_len,length(CC)-8)
@@ -109,13 +130,27 @@ where
             correct_size = min(supposed_size, total_size - 128 - 64 - 8);
         }
 
+        // The length-field consistency check below re-derives the stored
+        // length from THIS pass's own read bytes; seed the rolling copy with
+        // the tail of the first block, which is the stream's end whenever no
+        // further blocks arrive.
+        let mut enc_len_field_seed = [0u8; 8];
+        let payload_len = payload.len();
+        enc_len_field_seed
+            .copy_from_slice(&payload[payload_len - 8..payload_len]);
+
         let mut output_slice = payload;
         let amount_to_write =
-            min(output_slice.len(), correct_size as usize - bytes_written);
+            output_amount_to_write(
+                output_slice.len() as u64,
+                correct_size,
+                bytes_written,
+            )? as usize;
         output_slice = &mut output_slice[..amount_to_write];
         cipher.try_apply_keystream(output_slice)?;
         writer.write_all(&output_slice)?;
-        bytes_written += amount_to_write;
+        output_slice.zeroize();
+        bytes_written += amount_to_write as u64;
 
         const CHAN_SIZE: usize = 4;
         let (ct_send, ct_recv) =
@@ -124,29 +159,70 @@ where
             Result<(Vec<u8>, usize), ScrombleError>,
         >(CHAN_SIZE);
         let decrypt_thread = thread::spawn(move || {
+            let mut enc_len_field = enc_len_field_seed;
             while let Ok((mut buf, end)) = ct_recv.recv() {
+                // Track the trailing 8 bytes of `CC` as they appear in this,
+                // HMAC-prefix-checked, second pass. Every segment but the
+                // last is a whole block, so only the final one can be shorter
+                // than the field, and the last non-empty segment's tail is
+                // the file's stored length field.
+                if buf.len() > 0 {
+                    let seen = buf.len();
+                    if seen >= 8 {
+                        enc_len_field.copy_from_slice(&buf[seen - 8..]);
+                    } else {
+                        enc_len_field.copy_within(seen.., 0);
+                        enc_len_field[8 - seen..].copy_from_slice(&buf);
+                    }
+                }
+
                 let slice = &mut buf[..end];
-                pt_send
-                    .send(
-                        cipher
-                            .try_apply_keystream(slice)
-                            .map(|_| (buf, end)),
-                    )
-                    .unwrap();
+                let decrypted = cipher.try_apply_keystream(slice);
+                // NOTE: no scrubbing here -- the written-then-scrubbed copy is
+                // the one on the output side, which zeroizes every decrypted
+                // block after it has been written out.
+                pt_send.send(decrypted.map(|_| (buf, end))).unwrap();
+            }
+
+            // The first pass reassembled the length field from its own
+            // reassembly; re-derive it from the bytes this pass actually
+            // read. If the two disagree, everything written above was cut to
+            // a length that is not the one stored in the file, so report a
+            // failure instead of passing off a short plaintext as a complete
+            // one.
+            let rederived = (|| -> Result<u64, Box<dyn std::error::Error>> {
+                cipher.try_seek(total_size - 128 - 64 - 8)?;
+                cipher.try_apply_keystream(&mut enc_len_field)?;
+                let size = u64::from_le_bytes(enc_len_field);
+                cipher.try_seek(0u64)?;
+                Ok(size)
+            })();
+            match rederived {
+                Ok(size) if size != supposed_size => {
+                    pt_send.send(Err(ScrombleError::BadLength)).unwrap();
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    pt_send.send(Err(ScrombleError::BadLength)).unwrap();
+                }
             }
         });
 
         while let Some(block) =
             mac_table.next(core::mem::take(&mut buf))?
         {
-            let amount_to_write =
-                min(block.len(), correct_size as usize - bytes_written);
-            bytes_written += amount_to_write;
+            let amount_to_write = output_amount_to_write(
+                block.len() as u64,
+                correct_size,
+                bytes_written,
+            )? as usize;
+            bytes_written += amount_to_write as u64;
             ct_send.send((block, amount_to_write)).unwrap();
 
             for pt in pt_recv.try_iter() {
-                let (pt, len) = pt?;
+                let (mut pt, len) = pt?;
                 writer.write_all(&pt[..len])?;
+                pt.zeroize();
 
                 buf = pt;
             }
@@ -154,10 +230,17 @@ where
 
         drop(ct_send);
         for pt in pt_recv.iter() {
-            let (pt, len) = pt?;
-            writer.write_all(&pt[..len])?;
+            let (mut pt, len) = pt?;
+                writer.write_all(&pt[..len])?;
+                pt.zeroize();
 
             buf = pt;
+        }
+
+        // Every plaintext block written above passed the output cap, so a
+        // complete flag == recovered length, whatever clamp applied.
+        if bytes_written != correct_size {
+            return Err(ScrombleError::BadLength.into());
         }
 
         decrypt_thread.join().unwrap();

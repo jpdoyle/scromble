@@ -3,6 +3,7 @@ use std::fmt;
 pub(crate) enum ScrombleError {
     TooShort,
     BadHmac,
+    BadLength,
     FileChanged,
     Overflow,
 }
@@ -15,6 +16,13 @@ impl fmt::Display for ScrombleError {
             }
             ScrombleError::BadHmac => {
                 write!(f, "Ciphertext has an invalid HMAC")
+            }
+            ScrombleError::BadLength => {
+                write!(
+                    f,
+                    "Plaintext length could not be recovered consistently; \
+                     the output is incomplete"
+                )
             }
             ScrombleError::FileChanged => {
                 write!(f, "File contents changed while decrypting")

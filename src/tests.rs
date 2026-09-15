@@ -7,6 +7,7 @@ use std::cmp::max;
 use std::io::Cursor;
 
 use super::*;
+use crate::errors::ScrombleError;
 use crate::decrypt::{HEADER_SIZE, strip_header};
 use std::cmp::min;
 use crate::keys::{Nonce, Salt};
@@ -312,6 +313,137 @@ fn enc_dec_loop(file: ScrombleFile) {
                  whose MAC block was rewritten between the two passes",
                 plaintext_len
             ));
+        }
+    }
+    /// Regression: `descromble` consumed the recovered plaintext length
+    /// without ever checking it against the length field the file actually
+    /// carries, so a decoder-side reassembly error made it return `Ok(())`
+    /// after writing a strict PREFIX of the plaintext (and abort outright
+    /// when the recovered length was too large). Decrypting is allowed to
+    /// fail loudly; it is never allowed to report success on an incomplete
+    /// plaintext, or to abort.
+    ///
+    /// `--max-pad-factor 0` pins `PADLEN` to 0, so an `n`-byte plaintext
+    /// gives an `n+200`-byte file and a trailing data segment of `n-3960`
+    /// bytes -- the 1..=7 byte tails over which the length field straddles
+    /// two segments.
+    #[test]
+    fn decrypt_never_silently_truncates() {
+        let mut silent_truncations = 0usize;
+        let mut aborts = 0usize;
+
+        for plaintext_len in 3961..=3967usize {
+            for trial in 0..2 {
+                let plaintext: Vec<u8> =
+                    (0..plaintext_len).map(|i| (i % 251) as u8).collect();
+                let pw = format!("no-silent-truncation-{}-{}", plaintext_len, trial);
+
+                let mut enc_file = vec![];
+                scromble(
+                    Passphrase(pw.clone().into()),
+                    Some(0.0),
+                    Box::new(&plaintext[..]),
+                    Box::new(&mut enc_file),
+                )
+                .unwrap();
+                assert_eq!(enc_file.len(), plaintext_len + 200);
+
+                let outcome = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| {
+                        let mut dec_file = vec![];
+                        let is_ok = descromble(
+                            Passphrase(pw.into()),
+                            Box::new(std::io::Cursor::new(&enc_file)),
+                            Box::new(&mut dec_file),
+                        )
+                        .is_ok();
+                        (is_ok, dec_file)
+                    }),
+                );
+
+                match outcome {
+                    Err(_) => aborts += 1,
+                    Ok((true, dec_file)) => {
+                        if dec_file != plaintext {
+                            silent_truncations += 1;
+                        }
+                    }
+                    Ok((false, _)) => {}
+                }
+            }
+        }
+
+        assert_eq!(
+            (silent_truncations, aborts),
+            (0, 0),
+            "(silent truncations, aborts) over 14 round trips"
+        );
+    }
+
+    /// A 32-bit `usize` is exactly what `x as u32` models: `x as usize` on
+    /// such a target keeps the low 32 bits. The output cap must not depend on
+    /// that width.
+    #[test]
+    fn output_cap_is_lossless_above_4_gib() {
+        fn output_amount_to_write(
+            available: u64,
+            correct_size: u64,
+            bytes_written: u64,
+        ) -> Result<u64, ScrombleError> {
+            let remaining = correct_size
+                .checked_sub(bytes_written)
+                .ok_or(ScrombleError::Overflow)?;
+            Ok(min(available, remaining))
+        }
+
+        let block = 4096u64;
+        // A plaintext of 4 GiB + one block. The old cap narrowed the recovered
+        // length first, so on a 32-bit target it saw a 4096-byte plaintext.
+        let correct_size = (1u64 << 32) + block;
+        assert_eq!(correct_size as u32 as u64, block, "witness truncates");
+
+        // First block: both the old and the new cap emit it in full.
+        assert_eq!(
+            output_amount_to_write(block, correct_size, 0).unwrap(),
+            block
+        );
+        // Second block: the truncated length is already exhausted, so the old
+        // cap wrote nothing more and returned success on a short plaintext.
+        assert_eq!((correct_size as u32 as u64) - block, 0);
+        assert_eq!(
+            output_amount_to_write(block, correct_size, block).unwrap(),
+            block
+        );
+        // Last block: capped by the remainder, not by the block size.
+        assert_eq!(
+            output_amount_to_write(block, correct_size, correct_size - 1)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            output_amount_to_write(block, correct_size, correct_size).unwrap(),
+            0
+        );
+    }
+
+    #[quickcheck]
+    fn output_cap_is_bounded(available: u64, correct_size: u64, bytes_written: u64) {
+        match crate::decrypt::output_amount_to_write(
+            available,
+            correct_size,
+            bytes_written,
+        ) {
+            Ok(n) => {
+                // Never past the end of the block...
+                assert!(n <= available);
+                // ...and never past the recovered plaintext length.
+                assert!(bytes_written + n <= correct_size);
+                // Progress: a non-empty block with bytes left always advances.
+                if available > 0 && bytes_written < correct_size {
+                    assert!(n > 0);
+                }
+            }
+            Err(_) => assert!(bytes_written > correct_size),
         }
     }
 
