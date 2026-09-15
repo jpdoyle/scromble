@@ -6,6 +6,7 @@ pub(crate) enum ScrombleError {
     BadLength,
     FileChanged,
     Overflow,
+    OutfileIsInfile,
 }
 
 impl fmt::Display for ScrombleError {
@@ -29,6 +30,12 @@ impl fmt::Display for ScrombleError {
             }
             ScrombleError::Overflow => {
                 write!(f, "An integer overflow occurred")
+            }
+            ScrombleError::OutfileIsInfile => {
+                write!(
+                    f,
+                    "The output file is the input file; refusing to destroy it"
+                )
             }
         }
     }
