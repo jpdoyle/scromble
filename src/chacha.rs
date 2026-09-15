@@ -23,14 +23,11 @@ struct HChaChaNonce(pub [u32; 4]);
 impl zeroize::DefaultIsZeroes for HChaChaNonce {}
 
 /// State initialization constant ("expand 32-byte k")
-
 const CONSTANTS: [u32; 4] =
     [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 
 /// The ChaCha20 quarter round function
 #[allow(dead_code)]
-#[inline(always)]
-/// The ChaCha20 quarter round function
 #[inline(always)]
 fn quarter_rounds3<const WIDTH: usize, const HEIGHT: usize>(
     mut a: [[u32; WIDTH]; HEIGHT],
