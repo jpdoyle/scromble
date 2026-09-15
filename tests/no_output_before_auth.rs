@@ -39,7 +39,12 @@ fn plaintext() -> Vec<u8> {
 }
 
 /// Run the shipped CLI with the passphrase on stdin, as README.md shows.
-fn run(subcmd: &str, infile: &Path, outfile: &Path, password: &str) -> bool {
+fn run(
+    subcmd: &str,
+    infile: &Path,
+    outfile: &Path,
+    password: &str,
+) -> bool {
     let mut child = Command::new(env!("CARGO_BIN_EXE_scromble"))
         .arg(subcmd)
         .arg(infile)
@@ -77,7 +82,11 @@ fn assert_rejected_and_empty(
     fs::write(&ct, ciphertext).unwrap();
 
     let accepted = run("decrypt", &ct, &out, password);
-    assert!(!accepted, "{}: decrypt accepted a file it must reject", case);
+    assert!(
+        !accepted,
+        "{}: decrypt accepted a file it must reject",
+        case
+    );
 
     let released = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     assert_eq!(
@@ -113,7 +122,12 @@ fn corrupt_data_block_releases_nothing() {
     // have flushed everything before it.
     let pos = ciphertext.len() / 2;
     ciphertext[pos] ^= 0xff;
-    assert_rejected_and_empty(&dir, &ciphertext, PASSWORD, "corrupt data block");
+    assert_rejected_and_empty(
+        &dir,
+        &ciphertext,
+        PASSWORD,
+        "corrupt data block",
+    );
 
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -126,7 +140,12 @@ fn corrupt_mac_block_releases_nothing() {
     // that proves the file is authentic.
     let pos = ciphertext.len() - 1;
     ciphertext[pos] ^= 0xff;
-    assert_rejected_and_empty(&dir, &ciphertext, PASSWORD, "corrupt MAC block");
+    assert_rejected_and_empty(
+        &dir,
+        &ciphertext,
+        PASSWORD,
+        "corrupt MAC block",
+    );
 
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -152,7 +171,12 @@ fn truncated_file_releases_nothing() {
     // Drop the MAC block entirely: there is no tag left to authenticate
     // against, so no byte of the body may be released.
     ciphertext.truncate(ciphertext.len() - 64);
-    assert_rejected_and_empty(&dir, &ciphertext, PASSWORD, "truncated file");
+    assert_rejected_and_empty(
+        &dir,
+        &ciphertext,
+        PASSWORD,
+        "truncated file",
+    );
 
     fs::remove_dir_all(&dir).unwrap();
 }
