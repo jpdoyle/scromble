@@ -8,6 +8,7 @@ use std::io::Cursor;
 
 use super::*;
 use crate::decrypt::{HEADER_SIZE, strip_header};
+use std::cmp::min;
 use crate::keys::{Nonce, Salt};
 
 #[derive(Debug, Clone)]
@@ -202,6 +203,116 @@ fn enc_dec_loop(file: ScrombleFile) {
         // an empty block
         let mut empty: Vec<u8> = vec![];
         strip_header(&mut empty, &salt, &nonce).unwrap_err();
+    }
+
+    /// A `Read + Seek` source that serves `original` during the HMAC-check
+    /// pass and `rewritten` from the second rewind onwards, ie the file on
+    /// disk is changed between scromble's two passes.
+    struct RewrittenBetweenPasses {
+        original: Vec<u8>,
+        rewritten: Vec<u8>,
+        pos: usize,
+        rewinds: usize,
+    }
+
+    impl RewrittenBetweenPasses {
+        fn new(original: Vec<u8>, rewritten: Vec<u8>) -> Self {
+            Self {
+                original,
+                rewritten,
+                pos: 0,
+                rewinds: 0,
+            }
+        }
+    }
+
+    impl std::io::Read for RewrittenBetweenPasses {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let data: &[u8] = if self.rewinds >= 2 {
+                &self.rewritten
+            } else {
+                &self.original
+            };
+            let pos = min(self.pos, data.len());
+            let n = min(buf.len(), data.len() - pos);
+            buf[..n].copy_from_slice(&data[pos..pos + n]);
+            self.pos = pos + n;
+            Ok(n)
+        }
+    }
+
+    impl std::io::Seek for RewrittenBetweenPasses {
+        fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+            match from {
+                std::io::SeekFrom::Start(n) => {
+                    if n == 0 {
+                        self.rewinds += 1;
+                    }
+                    self.pos = n as usize;
+                }
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "scromble only seeks to absolute positions",
+                    ))
+                }
+            }
+            Ok(self.pos as u64)
+        }
+    }
+
+    /// A plaintext of this length makes the MACd region `SB||CC` exactly the
+    /// HMAC prefix table's initial block size, ie a whole number of table
+    /// blocks.
+    const EXACT_MULTIPLE_LEN: usize = 4096 - 136;
+
+    /// DESIGN.md: "Finally, check that the file ends with `MB`. If not, exit
+    /// with an error." -- required to hold for every file shape, including the
+    /// one where the MACd region is a whole number of table blocks. An
+    /// implementer can choose that shape with the documented
+    /// `--max-pad-factor 0`.
+    #[test]
+    fn tail_rewrite_between_passes_is_rejected() {
+        let pw = "correct horse battery staple";
+        for plaintext_len in [EXACT_MULTIPLE_LEN, EXACT_MULTIPLE_LEN - 1] {
+            let plaintext: Vec<u8> =
+                (0..plaintext_len).map(|i| (i % 251) as u8).collect();
+            let mut enc = vec![];
+            scromble(
+                Passphrase(pw.to_owned().into()),
+                Some(0.0),
+                Box::new(&plaintext[..]),
+                Box::new(&mut enc),
+            )
+            .unwrap();
+            assert_eq!(enc.len(), plaintext_len + 200);
+
+            // the untouched file of this shape must still decrypt exactly
+            let mut dec = vec![];
+            descromble(
+                Passphrase(pw.to_owned().into()),
+                Box::new(std::io::Cursor::new(enc.clone())),
+                Box::new(&mut dec),
+            )
+            .unwrap();
+            assert_eq!(plaintext, dec, "plaintext of {} bytes", plaintext_len);
+
+            // flip a bit of the trailing MAC block between the two passes
+            let mut rewritten = enc.clone();
+            let tail = rewritten.len() - 32;
+            rewritten[tail] ^= 0xff;
+            let mut dec = vec![];
+            descromble(
+                Passphrase(pw.to_owned().into()),
+                Box::new(RewrittenBetweenPasses::new(enc, rewritten)),
+                Box::new(&mut dec),
+            )
+            .expect_err(&format!(
+                "plaintext of {} bytes: decryption reported success on a file \
+                 whose MAC block was rewritten between the two passes",
+                plaintext_len
+            ));
+        }
     }
 
 #[quickcheck]

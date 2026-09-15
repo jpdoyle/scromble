@@ -14,6 +14,9 @@ pub(crate) struct HmacTable<R: std::io::Read + std::io::Seek + ?Sized> {
     inner_buffer: Vec<u8>,
     hmac: HmacState,
     reader: Box<R>,
+    /// Set once the trailing MAC block has been read back and compared, ie
+    /// once the final checks in `next` have run.
+    finished: bool,
 }
 
 impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
@@ -126,6 +129,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
                 hmac: init_hmac,
                 reader,
                 bytes_in_buffer: 0,
+                finished: false,
             },
             total_bytes_read,
             last_8_bytes,
@@ -136,7 +140,13 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
         &mut self,
         mut buffer: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
-        if self.bytes_remaining == 0 {
+        // `bytes_remaining == 0` is not a stopping condition on its own: when
+        // the MACd region is a whole multiple of `block_size`, the last full
+        // block pulls the trailing MAC block into the carry-over buffer, so
+        // the file is fully read while the final checks below -- including the
+        // comparison of the final MAC against the MAC block the file ends
+        // with -- have not run yet.
+        if self.finished {
             return Ok(None);
         }
 
@@ -226,6 +236,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
         }
 
         buffer.resize(self.bytes_in_buffer as usize - HMAC_SIZE, 0);
+        self.finished = true;
         Ok(Some(buffer))
     }
 }
