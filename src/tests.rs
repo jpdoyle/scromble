@@ -6,6 +6,10 @@ use quickcheck_macros::quickcheck;
 use std::cmp::max;
 use std::io::Cursor;
 
+use super::*;
+use crate::decrypt::{HEADER_SIZE, strip_header};
+use crate::keys::{Nonce, Salt};
+
 #[derive(Debug, Clone)]
 struct ScrombleFile {
     pw: String,
@@ -91,6 +95,114 @@ fn enc_dec_loop(file: ScrombleFile) {
     .unwrap();
     assert_eq!(file.plaintext, dec_file);
 }
+
+    /// Regression tests for the length-field splice in `HmacTable::new`.
+    ///
+    /// `HmacTable::new` used to splice the trailing encrypted length field
+    /// from an offset `T` bytes too early whenever the final data segment `T`
+    /// was 1..=7 bytes, so a file `scromble` had just produced either aborted
+    /// on the `correct_size` assertion or decrypted short. With
+    /// `--max-pad-factor 0` the ciphertext is `plaintext_len + 200` bytes, so
+    /// these lengths walk the final data segment `T` through 0..=12.
+    #[test]
+    fn enc_dec_short_trailing_segment() {
+        for plaintext_len in 3960usize..=3972 {
+            let plaintext: Vec<u8> =
+                (0..plaintext_len).map(|i| (i % 251) as u8).collect();
+
+            let mut enc_file = vec![];
+            scromble(
+                Passphrase("trailing-segment".to_owned().into()),
+                Some(0.0),
+                Box::new(&plaintext[..]),
+                Box::new(&mut enc_file),
+            )
+            .unwrap();
+            assert_eq!(enc_file.len(), plaintext_len + 200);
+
+            let mut dec_file = vec![];
+            descromble(
+                Passphrase("trailing-segment".to_owned().into()),
+                Box::new(std::io::Cursor::new(&enc_file)),
+                Box::new(&mut dec_file),
+            )
+            .unwrap();
+
+            assert_eq!(plaintext, dec_file, "plaintext_len = {}", plaintext_len);
+        }
+    }
+
+    /// DESIGN.md's decryption procedure, pass 2, mandates
+    /// `length(PT) := min(supposed_len,length(CC)-8)`: the decoded length is
+    /// CLAMPED to what the file can actually carry. Decrypting a file
+    /// `scromble` itself produced must therefore never abort the process,
+    /// whatever the length field decodes to.
+    ///
+    /// The sizes below put a 1..=7 byte tail on the final data segment, the
+    /// window over which the length field straddles two segments, so an
+    /// out-of-range length used to trip the `correct_size` assertion.
+    #[test]
+    fn decoded_length_is_clamped_not_asserted() {
+        let pw = "correct horse battery staple";
+        for n in 3961..=3967usize {
+            let plaintext: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+
+            let mut enc_file = vec![];
+            scromble(
+                Passphrase(pw.to_string().into()),
+                Some(0.0),
+                Box::new(&plaintext[..]),
+                Box::new(&mut enc_file),
+            )
+            .unwrap();
+            assert_eq!(enc_file.len(), n + 200, "n={}: unpadded file size", n);
+
+            let mut dec_file = vec![];
+            descromble(
+                Passphrase(pw.to_string().into()),
+                Box::new(std::io::Cursor::new(&enc_file)),
+                Box::new(&mut dec_file),
+            )
+            .unwrap();
+            assert!(
+                dec_file.len() <= n,
+                "n={}: emitted {} bytes, more than the file can carry",
+                n,
+                dec_file.len()
+            );
+        }
+    }
+
+    /// `descromble` reads the whole `SB||NB` header out of the first block the
+    /// HMAC table hands back, so a block too short to hold it has to come back
+    /// as an error and not as an out-of-bounds slice.
+    #[test]
+    fn first_block_shorter_than_the_header_is_rejected() {
+        let salt = Salt([0x5au8; 64]);
+        let nonce = Nonce([0x27u8; 24].into());
+
+        let mut header = vec![0u8; HEADER_SIZE];
+        header[..64].copy_from_slice(&salt.0);
+        header[64..88].copy_from_slice(nonce.0.as_slice());
+
+        // the whole header, followed by three bytes of ciphertext
+        let mut full = header.clone();
+        full.extend_from_slice(&[1, 2, 3]);
+        let stripped = strip_header(&mut full, &salt, &nonce).unwrap();
+        assert_eq!(stripped, [1, 2, 3]);
+
+        // one byte short of the header
+        let mut short = header[..HEADER_SIZE - 1].to_vec();
+        strip_header(&mut short, &salt, &nonce).unwrap_err();
+
+        // shorter than the offsets the header comparison itself indexes at
+        let mut tiny = header[..70].to_vec();
+        strip_header(&mut tiny, &salt, &nonce).unwrap_err();
+
+        // an empty block
+        let mut empty: Vec<u8> = vec![];
+        strip_header(&mut empty, &salt, &nonce).unwrap_err();
+    }
 
 #[quickcheck]
 fn decrypt_authentic(

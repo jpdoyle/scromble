@@ -4,7 +4,7 @@ use core::cmp::min;
 use std::convert::TryInto;
 use std::io::{ErrorKind, Seek};
 use subtle::ConstantTimeEq;
-const HMAC_SIZE: usize = 64;
+pub(crate) const HMAC_SIZE: usize = 64;
 
 pub(crate) struct HmacTable<R: std::io::Read + std::io::Seek + ?Sized> {
     bytes_remaining: u64,
@@ -90,6 +90,13 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
             let l8b_included = min(8, bytes_in_buf - HMAC_SIZE);
             let buf_end = bytes_in_buf - HMAC_SIZE;
 
+            // The trailing segment contributes its `l8b_included` bytes to the
+            // END of the window, so the bytes kept from the last full block
+            // are its LAST `8-l8b_included` -- shift them down before
+            // splicing, or the retained prefix is `l8b_included` bytes too
+            // early and a file `scromble encrypt` itself produced can neither
+            // be decrypted (aborted length) nor decrypt to a full plaintext.
+            last_8_bytes.copy_within(l8b_included.., 0);
             last_8_bytes[8 - l8b_included..]
                 .copy_from_slice(&buf[buf_end - l8b_included..buf_end]);
         }

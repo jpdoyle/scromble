@@ -1,10 +1,65 @@
+use crate::chacha::CipherState;
 use crate::errors::ScrombleError;
-use crate::hmac_table::HmacTable;
+use crate::hmac_table::{HmacTable, HMAC_SIZE};
 use crate::keys::{Nonce, Passphrase, RootKey, Salt};
 use core::cmp::min;
 use std::io::{Seek, Write};
 use std::sync::mpsc;
 use std::thread;
+
+/// `SB||NB`, the salt block followed by the nonce block. `descromble` reads
+/// the whole header out of the FIRST block the HMAC table hands back, so that
+/// block is required to be at least this long.
+pub(crate) const HEADER_SIZE: usize = 64 + 64;
+
+/// The block size the HMAC prefix table starts at (it only ever doubles).
+pub(crate) const INITIAL_BLOCK_SIZE: usize = 4 << 10;
+
+/// `SB||NONCE||NB_rest||le_length(PT)||MB`: nothing shorter can be a scromble
+/// file.
+pub(crate) const MIN_FILE_SIZE: u64 = 64 + 24 + 40 + 8 + 64;
+
+// The first block `HmacTable::next` returns is either a whole block, or --
+// for a file that fits in one buffer -- the file minus its MAC block. Both
+// have to hold the header `descromble` reads out of them.
+const _: () = assert!(INITIAL_BLOCK_SIZE >= HEADER_SIZE);
+const _: () = assert!(MIN_FILE_SIZE as usize - HMAC_SIZE >= HEADER_SIZE);
+
+/// Check the header `SB||NB` that the first block returned by
+/// `HmacTable::next` has to start with, and return the ciphertext behind it.
+/// A block too short to hold the header is a format-level rejection, not an
+/// out-of-bounds slice.
+pub(crate) fn strip_header<'a>(
+    block: &'a mut [u8],
+    salt: &Salt,
+    nonce: &Nonce,
+) -> Result<&'a mut [u8], ScrombleError> {
+    if block.len() < HEADER_SIZE {
+        return Err(ScrombleError::TooShort);
+    }
+    if &block[..64] != &salt.0 || &block[64..88] != nonce.0.as_slice() {
+        return Err(ScrombleError::FileChanged);
+    }
+    Ok(&mut block[HEADER_SIZE..])
+}
+
+/// Decrypt the little-endian length field, which is the last 8 bytes of `CC`,
+/// and leave `cipher` seeked back to the start of the padded plaintext.
+fn decrypt_length_field(
+    cipher: &mut CipherState,
+    total_size: u64,
+    last_8: &mut [u8; 8],
+) -> Result<u64, Box<dyn std::error::Error>> {
+    cipher.try_seek(total_size - 128 - 64 - 8)?;
+    // Every sibling keystream site uses the fallible `try_` variant; running
+    // off the end of the keystream is an error for the caller to decide, never
+    // a panic.
+    cipher.try_apply_keystream(last_8)?;
+    let supposed_size = u64::from_le_bytes(*last_8);
+    cipher.try_seek(0u64)?;
+    Ok(supposed_size)
+}
+
 pub(crate) fn descromble<R, W>(
     pw: Passphrase,
     mut reader: Box<R>,
@@ -41,19 +96,20 @@ where
     let mut bytes_written = 0;
 
     if let Some(mut buf) = mac_table.next(vec![])? {
-        if &buf[..64] != &salt.0 || &buf[64..88] != nonce.0.as_slice() {
-            return Err(ScrombleError::FileChanged.into());
-        }
+        let payload = strip_header(&mut buf, &salt, &nonce)?;
 
         {
-            cipher.try_seek(total_size - 128 - 64 - 8)?;
-            cipher.try_apply_keystream(&mut last_8).unwrap();
-            correct_size = u64::from_le_bytes(last_8);
-            assert!(correct_size <= total_size - 128 - 64 - 8);
-            cipher.try_seek(0u64)?;
+            let supposed_size =
+                decrypt_length_field(&mut cipher, total_size, &mut last_8)?;
+            // DESIGN.md, decryption pass 2:
+            //     length(PT) := min(supposed_len,length(CC)-8)
+            // The decoded length is untrusted input, so it is CLAMPED to what
+            // the file can actually carry -- an out-of-range value degrades to
+            // a short output, never aborts the process.
+            correct_size = min(supposed_size, total_size - 128 - 64 - 8);
         }
 
-        let mut output_slice = &mut buf[128..];
+        let mut output_slice = payload;
         let amount_to_write =
             min(output_slice.len(), correct_size as usize - bytes_written);
         output_slice = &mut output_slice[..amount_to_write];
