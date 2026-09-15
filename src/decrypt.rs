@@ -80,6 +80,17 @@ pub(crate) fn output_amount_to_write(
     Ok(min(available, remaining))
 }
 
+/// A file too short to hold the salt block and nonce block can't be a
+/// scromble file at all: report the format-level error, not a raw io error
+/// (an end-of-struct dump is useless at the CLI).
+fn map_header_read_error(e: std::io::Error) -> Box<dyn std::error::Error> {
+    if e.kind() == std::io::ErrorKind::UnexpectedEof {
+        Box::new(ScrombleError::TooShort)
+    } else {
+        Box::new(e)
+    }
+}
+
 pub(crate) fn descromble<R, W>(
     pw: Passphrase,
     mut reader: Box<R>,
@@ -92,14 +103,18 @@ where
     let salt = {
         let mut ret = [0u8; 64];
 
-        reader.read_exact(&mut ret)?;
+        reader
+            .read_exact(&mut ret)
+            .map_err(|e| map_header_read_error(e))?;
         Salt(ret)
     };
 
     let nonce = {
         let mut ret = [0u8; 24];
 
-        reader.read_exact(&mut ret)?;
+        reader
+            .read_exact(&mut ret)
+            .map_err(|e| map_header_read_error(e))?;
         Nonce(ret.into())
     };
 
@@ -120,8 +135,11 @@ where
 
         let supposed_size;
         {
-            supposed_size =
-                decrypt_length_field(&mut cipher, total_size, &mut last_8)?;
+            supposed_size = decrypt_length_field(
+                &mut cipher,
+                total_size,
+                &mut last_8,
+            )?;
             // DESIGN.md, decryption pass 2:
             //     length(PT) := min(supposed_len,length(CC)-8)
             // The decoded length is untrusted input, so it is CLAMPED to what
@@ -140,12 +158,11 @@ where
             .copy_from_slice(&payload[payload_len - 8..payload_len]);
 
         let mut output_slice = payload;
-        let amount_to_write =
-            output_amount_to_write(
-                output_slice.len() as u64,
-                correct_size,
-                bytes_written,
-            )? as usize;
+        let amount_to_write = output_amount_to_write(
+            output_slice.len() as u64,
+            correct_size,
+            bytes_written,
+        )? as usize;
         output_slice = &mut output_slice[..amount_to_write];
         cipher.try_apply_keystream(output_slice)?;
         writer.write_all(&output_slice)?;
@@ -190,13 +207,14 @@ where
             // a length that is not the one stored in the file, so report a
             // failure instead of passing off a short plaintext as a complete
             // one.
-            let rederived = (|| -> Result<u64, Box<dyn std::error::Error>> {
-                cipher.try_seek(total_size - 128 - 64 - 8)?;
-                cipher.try_apply_keystream(&mut enc_len_field)?;
-                let size = u64::from_le_bytes(enc_len_field);
-                cipher.try_seek(0u64)?;
-                Ok(size)
-            })();
+            let rederived =
+                (|| -> Result<u64, Box<dyn std::error::Error>> {
+                    cipher.try_seek(total_size - 128 - 64 - 8)?;
+                    cipher.try_apply_keystream(&mut enc_len_field)?;
+                    let size = u64::from_le_bytes(enc_len_field);
+                    cipher.try_seek(0u64)?;
+                    Ok(size)
+                })();
             match rederived {
                 Ok(size) if size != supposed_size => {
                     pt_send.send(Err(ScrombleError::BadLength)).unwrap();
@@ -231,8 +249,8 @@ where
         drop(ct_send);
         for pt in pt_recv.iter() {
             let (mut pt, len) = pt?;
-                writer.write_all(&pt[..len])?;
-                pt.zeroize();
+            writer.write_all(&pt[..len])?;
+            pt.zeroize();
 
             buf = pt;
         }

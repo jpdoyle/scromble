@@ -26,7 +26,12 @@ fn workdir(tag: &str) -> PathBuf {
         .unwrap()
         .as_nanos();
     let mut dir = std::env::temp_dir();
-    dir.push(format!("scromble-{}-{}-{}", tag, std::process::id(), unique));
+    dir.push(format!(
+        "scromble-{}-{}-{}",
+        tag,
+        std::process::id(),
+        unique
+    ));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -41,19 +46,15 @@ fn run(args: &[&Path], watch: &Path) -> Option<i32> {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(PASSPHRASE)
-        .unwrap();
+    child.stdin.take().unwrap().write_all(PASSPHRASE).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             return Some(status.code().unwrap_or(-1));
         }
-        let runaway = fs::metadata(watch).map(|m| m.len()).unwrap_or(0) > RUNAWAY_LIMIT;
+        let runaway = fs::metadata(watch).map(|m| m.len()).unwrap_or(0)
+            > RUNAWAY_LIMIT;
         if runaway || Instant::now() > deadline {
             child.kill().unwrap();
             child.wait().unwrap();
@@ -152,7 +153,10 @@ fn decrypt_refuses_an_outfile_that_is_the_ciphertext() {
     );
     let encrypted = fs::read(&ciphertext).unwrap();
 
-    let rc = run(&[Path::new("decrypt"), &ciphertext, &ciphertext], &ciphertext);
+    let rc = run(
+        &[Path::new("decrypt"), &ciphertext, &ciphertext],
+        &ciphertext,
+    );
     assert_ne!(
         rc,
         Some(0),

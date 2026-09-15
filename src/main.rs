@@ -132,11 +132,21 @@ impl OutfileHandle {
         let _ = self.writer.take();
         match std::fs::rename(&temp, &self.final_path) {
             Ok(()) => Ok(()),
-            Err(_) => {
-                // Windows cannot rename over an existing file.
-                std::fs::remove_file(&self.final_path)?;
-                std::fs::rename(&temp, &self.final_path)?;
-                Ok(())
+            Err(e) => {
+                #[cfg(windows)]
+                {
+                    // Windows cannot rename over an existing file.
+                    std::fs::remove_file(&self.final_path)?;
+                    std::fs::rename(&temp, &self.final_path)?;
+                    return Ok(());
+                }
+                #[cfg(not(windows))]
+                {
+                    // Unix rename replaces atomically; a failure is a
+                    // filesystem-level problem, and the temp file is
+                    // removed by the handle's drop below.
+                    Err(e)
+                }
             }
         }
     }
@@ -258,28 +268,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let stdout = std::io::stdout();
-    let open_outfile =
-        |infile: &File, infile_path: &Path, outfile: Option<&Path>|
-         -> Result<OutfileHandle, Box<dyn std::error::Error>> {
-
-            if let Some(outfile) = outfile {
-                check_outfile_is_not_infile(infile, infile_path, outfile)?;
-                let temp_path = temp_output_path(outfile);
-                let writer =
-                    Box::new(File::create(&temp_path)?) as Box<dyn Write>;
-                Ok(OutfileHandle {
-                    writer: Some(writer),
-                    temp_path: Some(temp_path),
-                    final_path: outfile.to_path_buf(),
-                })
-            } else {
-                Ok(OutfileHandle {
-                    writer: Some(Box::new(stdout.lock()) as Box<dyn Write>),
-                    temp_path: None,
-                    final_path: PathBuf::from("/dev/stdout"),
-                })
-            }
-        };
+    let open_outfile = |infile: &File,
+                        infile_path: &Path,
+                        outfile: Option<&Path>|
+     -> Result<
+        OutfileHandle,
+        Box<dyn std::error::Error>,
+    > {
+        if let Some(outfile) = outfile {
+            check_outfile_is_not_infile(infile, infile_path, outfile)?;
+            let temp_path = temp_output_path(outfile);
+            let writer =
+                Box::new(File::create(&temp_path)?) as Box<dyn Write>;
+            Ok(OutfileHandle {
+                writer: Some(writer),
+                temp_path: Some(temp_path),
+                final_path: outfile.to_path_buf(),
+            })
+        } else {
+            Ok(OutfileHandle {
+                writer: Some(Box::new(stdout.lock()) as Box<dyn Write>),
+                temp_path: None,
+                final_path: PathBuf::from("/dev/stdout"),
+            })
+        }
+    };
 
     // No catch-all arm: every declared subcommand is advertised by `--help`,
     // so a variant with no arm must be a compile error, not a runtime panic.
@@ -297,7 +310,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let outfile = Some(outfile.as_path());
             #[cfg(not(target_os = "windows"))]
             let outfile = outfile.as_deref();
-            let mut writer = open_outfile(&infile, file.as_ref(), outfile)?;
+            let mut writer =
+                open_outfile(&infile, file.as_ref(), outfile)?;
             let result = scromble(
                 password,
                 max_pad_factor,
@@ -341,8 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Command::GenCompletion {
-            which_shell: None,
-            ..
+            which_shell: None, ..
         } => {
             for x in Shell::value_variants() {
                 println!("{x}");

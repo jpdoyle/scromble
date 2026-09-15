@@ -21,7 +21,10 @@ const MAX_PAD_FACTOR_CEIL: f32 = 100.0;
 /// a 32-bit target, and every multiple of `2^32` truncates to a zero-length
 /// chunk, so the pad loop writes nothing, subtracts nothing and never
 /// terminates.
-pub(crate) fn pad_chunk_len(buffer_len: usize, remaining_pad: u64) -> usize {
+pub(crate) fn pad_chunk_len(
+    buffer_len: usize,
+    remaining_pad: u64,
+) -> usize {
     min(buffer_len as u64, remaining_pad) as usize
 }
 
@@ -36,10 +39,11 @@ where
     R: std::io::Read + ?Sized,
 {
     if let Some(factor) = max_pad_factor {
-        if !factor.is_finite() || factor < 0.0 || factor > MAX_PAD_FACTOR_CEIL {
-            return Err(
-                ScrombleError::InvalidPadFactor(factor).into(),
-            );
+        if !factor.is_finite()
+            || factor < 0.0
+            || factor > MAX_PAD_FACTOR_CEIL
+        {
+            return Err(ScrombleError::InvalidPadFactor(factor).into());
         }
     }
 

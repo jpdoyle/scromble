@@ -56,7 +56,7 @@ Example usage
     $ diff -b mydata.enc*
     # should fail, leaving mydata3.txt empty
     $ echo notmypassword | scromble decrypt mydata.enc2 >mydata3.txt
-    Error: Ciphertext has an incorrect HMAC
+    Error: Ciphertext has an invalid HMAC
 
 What cryptography does this use?
 ================================

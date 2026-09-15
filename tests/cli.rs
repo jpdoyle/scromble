@@ -52,11 +52,7 @@ fn run(args: &[&str], stdin_bytes: &[u8]) -> Run {
 
 fn scratch_path(name: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
-    p.push(format!(
-        "scromble-cli-test-{}-{}",
-        std::process::id(),
-        name
-    ));
+    p.push(format!("scromble-cli-test-{}-{}", std::process::id(), name));
     p
 }
 
@@ -153,8 +149,9 @@ fn gen_completion_writes_a_script_into_the_outdir() {
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() {
-            contents
-                .push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+            contents.push_str(
+                &std::fs::read_to_string(&path).unwrap_or_default(),
+            );
         }
     }
     assert!(
@@ -193,7 +190,11 @@ fn gen_completion_rejects_an_unknown_shell_gracefully() {
         r.code,
         r.stderr
     );
-    assert_ne!(r.code, Some(0), "an unknown shell must not report success");
+    assert_ne!(
+        r.code,
+        Some(0),
+        "an unknown shell must not report success"
+    );
 }
 
 /// CONTROL: a name the CLI does NOT declare is rejected by argv parsing with
@@ -209,7 +210,11 @@ fn an_undeclared_subcommand_is_rejected_without_a_panic() {
         r.code,
         r.stderr
     );
-    assert_ne!(r.code, Some(0), "an undeclared subcommand must not succeed");
+    assert_ne!(
+        r.code,
+        Some(0),
+        "an undeclared subcommand must not succeed"
+    );
 }
 
 /// A failed decrypt must not destroy the outfile it was about to replace:
@@ -217,10 +222,8 @@ fn an_undeclared_subcommand_is_rejected_without_a_panic() {
 /// only after the whole operation succeeded.
 #[test]
 fn decrypt_failure_leaves_a_preexisting_outfile_untouched() {
-    let dir = std::env::temp_dir().join(format!(
-        "scromble-cli-outfile-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir()
+        .join(format!("scromble-cli-outfile-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -269,7 +272,8 @@ fn decrypt_failure_leaves_a_preexisting_outfile_untouched() {
 
     // No temp files left behind.
     for entry in std::fs::read_dir(&dir).unwrap() {
-        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        let name =
+            entry.unwrap().file_name().to_string_lossy().into_owned();
         assert!(
             !name.contains("scromble-tmp"),
             "a temp file was left behind: {}",

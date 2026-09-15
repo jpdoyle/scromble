@@ -10,8 +10,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
 use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -25,7 +25,12 @@ fn workdir(tag: &str) -> PathBuf {
         .unwrap()
         .as_nanos();
     let mut dir = std::env::temp_dir();
-    dir.push(format!("scromble-{}-{}-{}", tag, std::process::id(), unique));
+    dir.push(format!(
+        "scromble-{}-{}-{}",
+        tag,
+        std::process::id(),
+        unique
+    ));
     fs::create_dir_all(&dir).unwrap();
     dir
 }

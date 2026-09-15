@@ -21,8 +21,10 @@ pub(crate) const ROOT_KEY_LEN: usize = 64;
 /// The BLAKE2b personalization strings DESIGN.md fixes normatively ("BLAKE2b
 /// usage"). Hoisted out of the inline call sites so one spelling feeds every
 /// fringe of the key schedule.
-pub(crate) const AUTH_PERSONALIZATION: &[u8] = "sCrOmB2AuThEnTiC".as_bytes();
-pub(crate) const KDF_PERSONALIZATION: &[u8] = "sCrOmB2EnCrYpToR".as_bytes();
+pub(crate) const AUTH_PERSONALIZATION: &[u8] =
+    "sCrOmB2AuThEnTiC".as_bytes();
+pub(crate) const KDF_PERSONALIZATION: &[u8] =
+    "sCrOmB2EnCrYpToR".as_bytes();
 
 /// The closed set of `key2b` domain-separation tags (DESIGN.md, "Root key
 /// derivation" and "Subkeys").
@@ -123,23 +125,27 @@ pub(crate) struct Salt(pub(crate) [u8; 64]);
 pub(crate) type HmacState = Box<blake2b_simd::State>;
 
 impl RootKey {
-    pub(crate) fn new(pass: Passphrase, salt: &Salt) -> Result<Self, ScrombleError> {
+    pub(crate) fn new(
+        pass: Passphrase,
+        salt: &Salt,
+    ) -> Result<Self, ScrombleError> {
         // NOTE: I have no idea how to determine if this
         // local-to-a-function use of secrets is safe. Without clear
         // guarantees from LLVM, the compiler or the OS can write these out
         // to a random spot in memory and never clear it.
 
-        let hash_with_tag =
-            |a2: argon2::Argon2, tag: Key2bTag| -> Result<KeyHalf, ScrombleError> {
-                let mut ret = KeyHalf([0u8; ROOT_KEY_LEN]);
-                a2.hash_password_into(
-                    pass.0.expose_secret().as_bytes(),
-                    &key2b::<U64>(&salt.0, tag, &[]),
-                    &mut ret.0,
-                )
-                .map_err(ScrombleError::KeyDerivation)?;
-                Ok(ret)
-            };
+        let hash_with_tag = |a2: argon2::Argon2,
+                             tag: Key2bTag|
+         -> Result<KeyHalf, ScrombleError> {
+            let mut ret = KeyHalf([0u8; ROOT_KEY_LEN]);
+            a2.hash_password_into(
+                pass.0.expose_secret().as_bytes(),
+                &key2b::<U64>(&salt.0, tag, &[]),
+                &mut ret.0,
+            )
+            .map_err(ScrombleError::KeyDerivation)?;
+            Ok(ret)
+        };
 
         let rk_i = {
             let a2i = argon2::Argon2::new(
@@ -159,11 +165,8 @@ impl RootKey {
             hash_with_tag(a2id, Key2bTag::Argon2id)?
         };
 
-        let rk = key2b::<U64>(
-            &[0u8; 64],
-            Key2bTag::Root,
-            &[&rk_i, &rk_id],
-        );
+        let rk =
+            key2b::<U64>(&[0u8; 64], Key2bTag::Root, &[&rk_i, &rk_id]);
         let ret = Self(SecretBox::<RootKeyInner>::init_with_mut(|r| {
             r.0.copy_from_slice(rk.as_slice());
         }));
@@ -183,11 +186,8 @@ impl RootKey {
         self,
         nonce: Nonce,
     ) -> (Box<CipherState>, HmacState) {
-        let mut hmac_key = key2b::<U64>(
-            &self.0.expose_secret().0,
-            Key2bTag::Hmac,
-            &[],
-        );
+        let mut hmac_key =
+            key2b::<U64>(&self.0.expose_secret().0, Key2bTag::Hmac, &[]);
         let hmac = Box::new(
             blake2b_simd::Params::new()
                 .hash_length(64)
