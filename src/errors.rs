@@ -1,0 +1,35 @@
+use std::fmt;
+
+pub(crate) enum ScrombleError {
+    TooShort,
+    BadHmac,
+    FileChanged,
+    Overflow,
+}
+
+impl fmt::Display for ScrombleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ScrombleError::TooShort => {
+                write!(f, "File is too short to be a valid scromble file")
+            }
+            ScrombleError::BadHmac => {
+                write!(f, "Ciphertext has an invalid HMAC")
+            }
+            ScrombleError::FileChanged => {
+                write!(f, "File contents changed while decrypting")
+            }
+            ScrombleError::Overflow => {
+                write!(f, "An integer overflow occurred")
+            }
+        }
+    }
+}
+
+impl fmt::Debug for ScrombleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (&self as &dyn fmt::Display).fmt(f)
+    }
+}
+
+impl std::error::Error for ScrombleError {}
