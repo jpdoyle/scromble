@@ -146,9 +146,10 @@ fn enc_dec_short_trailing_segment() {
     }
 }
 
-/// DESIGN.md's decryption procedure, pass 2, mandates
-/// `length(PT) := min(supposed_len,length(CC)-8)`: the decoded length is
-/// CLAMPED to what the file can actually carry. Decrypting a file
+/// DESIGN.md's decryption procedure, pass 2, clamps the decoded length
+/// (`length(PT) := min(supposed_len,length(CC)-8)`); the implementation
+/// clamps tighter, to what the keystreamed file can actually carry (see
+/// the comment in `descromble`'s second pass). Decrypting a file
 /// `scromble` itself produced must therefore never abort the process,
 /// whatever the length field decodes to.
 ///
@@ -635,9 +636,10 @@ fn kat_nonce() -> Nonce {
 /// Regression: `key2b` used to take an unconstrained `&[&[u8]]` and
 /// digest the bare concatenation of the chunks, so distinct derivations
 /// could share a digest once one call site passed a variable-length
-/// chunk. Every input the signature now admits must map to its own
-/// digest: the tags are a closed set and the chunks are exactly
-/// ROOT_KEY_LEN bytes.
+/// chunk. Every input the signature now admits must encode to its own
+/// byte string -- the tags are a closed set and the chunks are exactly
+/// ROOT_KEY_LEN bytes -- so distinct digests rest on BLAKE2b collision
+/// resistance, which these sampled checks support.
 #[test]
 fn key2b_is_injective_on_its_inputs() {
     let key = [7u8; ROOT_KEY_LEN];
@@ -683,7 +685,7 @@ fn key2b_is_injective_on_its_inputs() {
         KAT_KEY2B_KEY7_ENCRYPT32,
     );
 }
-/// Fixes the `key2b` personalization string, the closed tag set, and both
+/// Pins the `key2b` personalization string, the closed tag set, and both
 /// output lengths. These vectors were produced both by this tree and by an
 /// independent BLAKE2b implementation, so drift in any constant above fails
 /// here.

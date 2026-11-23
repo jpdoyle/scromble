@@ -9,7 +9,9 @@ use std::sync::mpsc;
 use std::thread;
 /// The ceiling on the `--max-pad-factor` flag: MAXPAD is a scale factor, so
 /// a typo writes hundreds of gigabytes. DESIGN.md's auto-chosen range is
-/// 0.2..=1.0; a manual factor may obfuscate up to 100x the file size at most.
+/// 0.2..=1.0; a manual factor may obfuscate up to 100x max(64, the file
+/// size) at most -- the 64-byte floor means a sub-64-byte file can get
+/// more than 100x its own size in padding.
 const MAX_PAD_FACTOR_CEIL: f32 = 100.0;
 
 /// How much of `PADLEN` to write in one iteration of the pad loop.
@@ -59,8 +61,6 @@ where
 
         prng.fill_bytes(&mut nonce_buf);
         prng.fill_bytes(&mut rest_buf);
-
-        // NonceBlock(Nonce(chacha20::XNonce::clone_from_slice(&nonce_buf)), rest_buf)
         NonceBlock(Nonce(nonce_buf), rest_buf)
     };
 

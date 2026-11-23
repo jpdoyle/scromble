@@ -47,7 +47,8 @@ enum Command {
         #[structopt(parse(from_os_str))]
         file: PathBuf,
 
-        /// The output file (stdout if not provided)
+        /// The output file (required; stdout output is not offered on
+        /// windows)
         #[cfg(target_os = "windows")]
         #[structopt(parse(from_os_str))]
         outfile: PathBuf,
@@ -64,7 +65,8 @@ enum Command {
         #[structopt(parse(from_os_str))]
         file: PathBuf,
 
-        /// The output file (stdout if not provided)
+        /// The output file (required; stdout output is not offered on
+        /// windows)
         #[cfg(target_os = "windows")]
         #[structopt(parse(from_os_str))]
         outfile: PathBuf,
@@ -127,15 +129,22 @@ impl OutfileHandle {
             None => return Ok(()),
             Some(temp) => temp,
         };
-        // Flush inside the drop is too late: drop the handle first, then
-        // rename.
+        // All data is already flushed when this runs (the scromble and
+        // descromble calls each end with a flush), and the Drop impl never
+        // flushes -- it only removes the temp file. Take the handle first
+        // anyway, so the file descriptor is closed before the rename.
         let _ = self.writer.take();
         match std::fs::rename(&temp, &self.final_path) {
             Ok(()) => Ok(()),
             Err(e) => {
                 #[cfg(windows)]
                 {
-                    // Windows cannot rename over an existing file.
+                    // std::fs::rename already replaces an existing
+                    // destination (MoveFileExW with
+                    // MOVEFILE_REPLACE_EXISTING), so the earlier failure
+                    // was not merely the destination existing. This
+                    // explicit remove can fail the same way if the file
+                    // is open.
                     std::fs::remove_file(&self.final_path)?;
                     std::fs::rename(&temp, &self.final_path)?;
                     return Ok(());
@@ -143,8 +152,9 @@ impl OutfileHandle {
                 #[cfg(not(windows))]
                 {
                     // Unix rename replaces atomically; a failure is a
-                    // filesystem-level problem, and the temp file is
-                    // removed by the handle's drop below.
+                    // filesystem-level problem. The temp file stays
+                    // behind on disk: temp_path was taken above, so the
+                    // handle's Drop removes nothing on this path.
                     Err(e)
                 }
             }
@@ -174,11 +184,14 @@ impl Drop for OutfileHandle {
     }
 }
 
-/// `File::create` truncates its destination and the input handle is opened
-/// first, so an `outfile` naming the input file erases the input before a
-/// byte of it is read. Refuse that rather than destroy the user's data:
-/// catch the same path spelled two ways and symlinks via canonicalization,
-/// and hardlinks via the device and inode numbers.
+/// The output file is written to a temporary file and renamed into the
+/// destination only at the end, so an `outfile` naming the input file
+/// survives the whole read, and the rename (or, on windows, the
+/// remove+rename) in `OutfileHandle::finish` then replaces the input with
+/// the ciphertext or plaintext. The check refuses that before anything
+/// is read: catch the same path spelled two ways and symlinks via
+/// canonicalization; on Unix, also catch hardlinks via the device and
+/// inode numbers.
 fn check_outfile_is_not_infile<P: AsRef<Path>>(
     infile: &File,
     infile_path: &Path,
@@ -322,10 +335,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 drop(writer);
                 return Err(e);
             }
-            // The operation succeeded: the complete new ciphertext becomes
-            // the destination. On any error the handle drops out of the arm's
-            // control flow above and removes the temp file instead, leaving
-            // the old destination exactly as it was.
             writer.finish()?;
         }
 

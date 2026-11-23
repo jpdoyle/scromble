@@ -30,11 +30,16 @@ pub(crate) const KDF_PERSONALIZATION: &[u8] =
 /// derivation" and "Subkeys").
 ///
 /// `key2b` digests `tag||chunks` with no separator and no length prefix, so
-/// the digest is injective on its inputs only if that byte sequence has a
-/// unique parse. This type is what makes it so: the tag comes from this
-/// fixed set, and every following chunk is exactly 64 bytes -- as
-/// `&[&[u8]]`, one added variable-length chunk used to make `["argon2i","d"]`
-/// and `["argon2id"]` derive the same subkey.
+/// distinct (tag, chunks) inputs must encode to distinct byte strings: an
+/// injective ENCODING, not an injective digest (a fixed-output-length
+/// hash maps an input space far larger than its output, so no digest can
+/// be injective on unbounded inputs). The encoding is unique here because
+/// the tag comes from this closed set and every chunk passed via
+/// `key2b`'s `data: &[&[u8; ROOT_KEY_LEN]]` parameter is exactly 64
+/// bytes; BLAKE2b collision resistance carries the rest. As
+/// `&[&[u8]]`, one added variable-length chunk used to make
+/// `["argon2i","d"]` and `["argon2id"]` encode the same byte string and
+/// so derive the same subkey.
 #[derive(Clone, Copy)]
 pub(crate) enum Key2bTag {
     Argon2i,
@@ -88,7 +93,7 @@ where
     <&GenericArray<u8, N>>::from(hasher.finalize().as_bytes()).clone()
 }
 
-/// An Argon2 root-key half that scrubbing itself on drop.
+/// An Argon2 root-key half that scrubs itself on drop.
 struct KeyHalf([u8; ROOT_KEY_LEN]);
 impl Drop for KeyHalf {
     fn drop(&mut self) {

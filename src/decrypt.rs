@@ -52,10 +52,10 @@ fn decrypt_length_field(
     last_8: &mut [u8; 8],
 ) -> Result<u64, Box<dyn std::error::Error>> {
     cipher.try_seek(total_size - 128 - 64 - 8)?;
-    // Every sibling keystream site uses the fallible `try_` variant; running
-    // off the end of the keystream is an error for the caller to decide, never
-    // a panic.
-    cipher.try_apply_keystream(last_8)?;
+    // Unwrap can't fail: the available keystream is longer than 2^64, and
+    // the seek target is u64-derived, so it can never reach the keystream's
+    // end.
+    cipher.try_apply_keystream(last_8).unwrap();
     let supposed_size = u64::from_le_bytes(*last_8);
     cipher.try_seek(0u64)?;
     Ok(supposed_size)
@@ -80,9 +80,10 @@ pub(crate) fn output_amount_to_write(
     Ok(min(available, remaining))
 }
 
-/// A file too short to hold the salt block and nonce block can't be a
-/// scromble file at all: report the format-level error, not a raw io error
-/// (an end-of-struct dump is useless at the CLI).
+/// A file too short to hold the salt block and the nonce can't be a
+/// scromble file at all: report the format-level error, not a raw io
+/// error (its "failed to fill whole buffer" message is useless at the
+/// CLI).
 fn map_header_read_error(e: std::io::Error) -> Box<dyn std::error::Error> {
     if e.kind() == std::io::ErrorKind::UnexpectedEof {
         Box::new(ScrombleError::TooShort)
@@ -140,11 +141,15 @@ where
                 total_size,
                 &mut last_8,
             )?;
-            // DESIGN.md, decryption pass 2:
-            //     length(PT) := min(supposed_len,length(CC)-8)
-            // The decoded length is untrusted input, so it is CLAMPED to what
-            // the file can actually carry -- an out-of-range value degrades to
-            // a short output, never aborts the process.
+            // DESIGN.md, decryption pass 2, clamps the recovered length to
+            // what the file can actually carry. The cap here is the
+            // keystreamed region behind `SB||NB` minus the 8-byte length
+            // field: `total_size - 128 - 64 - 8`, ie `length(CC) - 64 - 8`.
+            // DESIGN.md's formula below counts the 64-byte `NB` in `CC`, so
+            // its bound `length(PT) := min(supposed_len, length(CC) - 8)` is
+            // 64 bytes looser than this cap. The decoded length is
+            // untrusted input, so it is CLAMPED to it -- an out-of-range
+            // value degrades to a short output, never aborts the process.
             correct_size = min(supposed_size, total_size - 128 - 64 - 8);
         }
 
@@ -201,12 +206,12 @@ where
                 pt_send.send(decrypted.map(|_| (buf, end))).unwrap();
             }
 
-            // The first pass reassembled the length field from its own
-            // reassembly; re-derive it from the bytes this pass actually
-            // read. If the two disagree, everything written above was cut to
-            // a length that is not the one stored in the file, so report a
-            // failure instead of passing off a short plaintext as a complete
-            // one.
+            // Pass 1 built its own copy of the stored length; re-derive
+            // it from the bytes this pass actually received. If the two
+            // copies disagree, at least one reassembly window is wrong and
+            // the completeness of the output the main thread wrote can no
+            // longer be trusted, so report a failure instead of passing
+            // off a short plaintext as a complete one.
             let rederived =
                 (|| -> Result<u64, Box<dyn std::error::Error>> {
                     cipher.try_seek(total_size - 128 - 64 - 8)?;
@@ -255,8 +260,9 @@ where
             buf = pt;
         }
 
-        // Every plaintext block written above passed the output cap, so a
-        // complete flag == recovered length, whatever clamp applied.
+        // Every block was capped by output_amount_to_write, so the output
+        // is complete only when bytes_written has reached correct_size,
+        // whatever clamp applied.
         if bytes_written != correct_size {
             return Err(ScrombleError::BadLength.into());
         }
