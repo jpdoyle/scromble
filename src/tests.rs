@@ -82,7 +82,7 @@ fn enc_dec_loop(file: ScrombleFile) {
         Passphrase(file.pw.clone().into()),
         file.max_pad_factor,
         Box::new(&file.plaintext[..]),
-        Box::new(&mut enc_file),
+        mem_opener(&mut enc_file),
     )
     .unwrap();
     let enc_file_len = enc_file.len() as f32;
@@ -100,7 +100,7 @@ fn enc_dec_loop(file: ScrombleFile) {
     descromble(
         Passphrase(file.pw.into()),
         Box::new(std::io::Cursor::new(&enc_file)),
-        Box::new(&mut dec_file),
+        mem_opener(&mut dec_file),
     )
     .unwrap();
     assert_eq!(file.plaintext, dec_file);
@@ -125,7 +125,7 @@ fn enc_dec_short_trailing_segment() {
             Passphrase("trailing-segment".to_owned().into()),
             Some(0.0),
             Box::new(&plaintext[..]),
-            Box::new(&mut enc_file),
+            mem_opener(&mut enc_file),
         )
         .unwrap();
         assert_eq!(enc_file.len(), plaintext_len + 200);
@@ -134,7 +134,7 @@ fn enc_dec_short_trailing_segment() {
         descromble(
             Passphrase("trailing-segment".to_owned().into()),
             Box::new(std::io::Cursor::new(&enc_file)),
-            Box::new(&mut dec_file),
+            mem_opener(&mut dec_file),
         )
         .unwrap();
 
@@ -167,7 +167,7 @@ fn decoded_length_is_clamped_not_asserted() {
             Passphrase(pw.to_string().into()),
             Some(0.0),
             Box::new(&plaintext[..]),
-            Box::new(&mut enc_file),
+            mem_opener(&mut enc_file),
         )
         .unwrap();
         assert_eq!(enc_file.len(), n + 200, "n={}: unpadded file size", n);
@@ -176,7 +176,7 @@ fn decoded_length_is_clamped_not_asserted() {
         descromble(
             Passphrase(pw.to_string().into()),
             Box::new(std::io::Cursor::new(&enc_file)),
-            Box::new(&mut dec_file),
+            mem_opener(&mut dec_file),
         )
         .unwrap();
         assert!(
@@ -296,7 +296,7 @@ fn tail_rewrite_between_passes_is_rejected() {
             Passphrase(pw.to_owned().into()),
             Some(0.0),
             Box::new(&plaintext[..]),
-            Box::new(&mut enc),
+            mem_opener(&mut enc),
         )
         .unwrap();
         assert_eq!(enc.len(), plaintext_len + 200);
@@ -306,7 +306,7 @@ fn tail_rewrite_between_passes_is_rejected() {
         descromble(
             Passphrase(pw.to_owned().into()),
             Box::new(std::io::Cursor::new(enc.clone())),
-            Box::new(&mut dec),
+            mem_opener(&mut dec),
         )
         .unwrap();
         assert_eq!(plaintext, dec, "plaintext of {} bytes", plaintext_len);
@@ -319,7 +319,7 @@ fn tail_rewrite_between_passes_is_rejected() {
         descromble(
                 Passphrase(pw.to_owned().into()),
                 Box::new(RewrittenBetweenPasses::new(enc, rewritten)),
-                Box::new(&mut dec),
+                mem_opener(&mut dec),
             )
             .expect_err(&format!(
                 "plaintext of {} bytes: decryption reported success on a file \
@@ -359,7 +359,7 @@ fn decrypt_never_silently_truncates() {
                 Passphrase(pw.clone().into()),
                 Some(0.0),
                 Box::new(&plaintext[..]),
-                Box::new(&mut enc_file),
+                mem_opener(&mut enc_file),
             )
             .unwrap();
             assert_eq!(enc_file.len(), plaintext_len + 200);
@@ -370,7 +370,7 @@ fn decrypt_never_silently_truncates() {
                     let is_ok = descromble(
                         Passphrase(pw.into()),
                         Box::new(std::io::Cursor::new(&enc_file)),
-                        Box::new(&mut dec_file),
+                        mem_opener(&mut dec_file),
                     )
                     .is_ok();
                     (is_ok, dec_file)
@@ -615,6 +615,17 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// An opener standing in for the CLI's, so the operation writes to this
+/// buffer, opened eagerly.
+fn mem_opener<W>(
+    buf: W,
+) -> impl FnOnce() -> Result<Box<W>, Box<dyn std::error::Error>>
+where
+    W: std::io::Write,
+{
+    move || Ok(Box::new(buf))
+}
+
 /// A fixed salt block, standing in for the CSPRNG one.
 fn kat_salt() -> Salt {
     let mut ret = [0u8; 64];
@@ -781,7 +792,7 @@ fn kat_ciphertext_decrypts() {
     descromble(
         Passphrase(KAT_PASSPHRASE.to_owned().into()),
         Box::new(std::io::Cursor::new(&ciphertext)),
-        Box::new(&mut plaintext),
+        mem_opener(&mut plaintext),
     )
     .unwrap();
     assert_eq!(plaintext, KAT_PLAINTEXT.as_bytes());
@@ -798,7 +809,7 @@ fn decrypt_authentic(
         Passphrase(file.pw.clone().into()),
         file.max_pad_factor,
         Box::new(&file.plaintext[..]),
-        Box::new(&mut enc_file),
+        mem_opener(&mut enc_file),
     )
     .unwrap();
 
@@ -818,7 +829,7 @@ fn decrypt_authentic(
     descromble(
         Passphrase(file.pw.into()),
         Box::new(std::io::Cursor::new(&enc_file)),
-        Box::new(&mut dec_file),
+        mem_opener(&mut dec_file),
     )
     .unwrap_err();
 }
@@ -836,7 +847,7 @@ fn decrypt_wrong_pw(wrong_pw: String, file: ScrombleFile) {
         Passphrase(file.pw.clone().into()),
         file.max_pad_factor,
         Box::new(&file.plaintext[..]),
-        Box::new(&mut enc_file),
+        mem_opener(&mut enc_file),
     )
     .unwrap();
 
@@ -844,7 +855,7 @@ fn decrypt_wrong_pw(wrong_pw: String, file: ScrombleFile) {
     descromble(
         Passphrase(wrong_pw.into()),
         Box::new(std::io::Cursor::new(&enc_file)),
-        Box::new(&mut dec_file),
+        mem_opener(&mut dec_file),
     )
     .unwrap_err();
 }
@@ -867,7 +878,7 @@ fn encrypt_uncorrelated(file: ScrombleFile) {
         Passphrase(file.pw.clone().into()),
         file.max_pad_factor,
         Box::new(&plaintext[..]),
-        Box::new(&mut enc_file1),
+        mem_opener(&mut enc_file1),
     )
     .unwrap();
     let mut enc_file2 = vec![];
@@ -875,7 +886,7 @@ fn encrypt_uncorrelated(file: ScrombleFile) {
         Passphrase(file.pw.clone().into()),
         file.max_pad_factor,
         Box::new(&plaintext[..]),
-        Box::new(&mut enc_file2),
+        mem_opener(&mut enc_file2),
     )
     .unwrap();
 

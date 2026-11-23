@@ -94,6 +94,13 @@ fn assert_rejected_and_empty(
         "{}: {} bytes of unauthenticated plaintext reached the output sink",
         case, released
     );
+    // The destination is opened for writing only after the whole input is
+    // verified, so a rejected decryptor must not have opened it at all.
+    assert!(
+        !out.exists(),
+        "{}: the output file was opened before the failure",
+        case
+    );
 }
 
 #[test]
@@ -161,6 +168,31 @@ fn wrong_password_releases_nothing() {
         "wrong password",
     );
 
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A destination written before the decryptor was invoked holds content the
+/// failed operation was never asked to replace. The opener must not open
+/// it, so its content survives exactly.
+#[test]
+fn failed_decrypt_leaves_a_preexisting_outfile_untouched() {
+    let dir = scratch_dir("pw-existing");
+    let ciphertext = encrypt_fixture(&dir);
+    let out = dir.join("out.bin");
+    let old_contents = b"content the operation must not touch\n";
+    fs::write(&out, old_contents).unwrap();
+    fs::write(dir.join("bad.bin"), &ciphertext).unwrap();
+    assert!(!run(
+        "decrypt",
+        &dir.join("bad.bin"),
+        &out,
+        "not the password"
+    ));
+    assert_eq!(
+        fs::read(&out).unwrap(),
+        old_contents,
+        "a failed decrypt truncated the preexisting outfile"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 

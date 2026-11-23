@@ -92,14 +92,15 @@ fn map_header_read_error(e: std::io::Error) -> Box<dyn std::error::Error> {
     }
 }
 
-pub(crate) fn descromble<R, W>(
+pub(crate) fn descromble<R, W, F>(
     pw: Passphrase,
     mut reader: Box<R>,
-    mut writer: Box<W>,
+    opener: F,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     W: std::io::Write + ?Sized,
     R: std::io::Read + std::io::Seek + ?Sized,
+    F: FnOnce() -> Result<Box<W>, Box<dyn std::error::Error>>,
 {
     let salt = {
         let mut ret = [0u8; 64];
@@ -126,6 +127,11 @@ where
 
     let (mut mac_table, total_size, mut last_8) =
         HmacTable::new(mac_state, reader)?;
+    // The whole input is verified by now (the whole-file MAC is checked
+    // inside `HmacTable::new`), so the destination is opened only here:
+    // TooShort, a wrong password, or a changed file all fail before the
+    // outfile is ever touched.
+    let mut writer = opener()?;
     let mut cipher = cipher;
 
     let mut correct_size = 0;

@@ -18,7 +18,6 @@ use clap_complete::{generate, generate_to, Shell};
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use crate::decrypt::descromble;
 use crate::encrypt::scromble;
@@ -91,113 +90,17 @@ enum Command {
     },
 }
 
-/// A unique temporary file next to the destination, so that renaming it
-/// into place is atomic (same directory, same filesystem).
-fn temp_output_path(final_path: &Path) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = final_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut name =
-        final_path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".scromble-tmp-{}-{}", std::process::id(), nanos));
-    dir.join(name)
-}
-
-/// The output file is written to a temporary file next to the destination
-/// and renamed into place only after the whole operation succeeded, so a
-/// failed encrypt or decrypt never truncates the file it was about to
-/// replace.
-struct OutfileHandle {
-    writer: Option<Box<dyn Write>>,
-    temp_path: Option<PathBuf>,
-    final_path: PathBuf,
-}
-
-impl OutfileHandle {
-    /// The sink borrowed for as long as the operation writes to it.
-    #[allow(dead_code)]
-    fn writer(&mut self) -> &mut dyn Write {
-        self.writer.as_mut().unwrap()
-    }
-
-    /// Persist the temporary file into place. Call only after the whole
-    /// operation succeeded.
-    fn finish(mut self) -> Result<(), std::io::Error> {
-        let temp = match self.temp_path.take() {
-            None => return Ok(()),
-            Some(temp) => temp,
-        };
-        // All data is already flushed when this runs (the scromble and
-        // descromble calls each end with a flush), and the Drop impl never
-        // flushes -- it only removes the temp file. Take the handle first
-        // anyway, so the file descriptor is closed before the rename.
-        let _ = self.writer.take();
-        match std::fs::rename(&temp, &self.final_path) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                #[cfg(windows)]
-                {
-                    // std::fs::rename already replaces an existing
-                    // destination (MoveFileExW with
-                    // MOVEFILE_REPLACE_EXISTING), so the earlier failure
-                    // was not merely the destination existing. This
-                    // explicit remove can fail the same way if the file
-                    // is open.
-                    std::fs::remove_file(&self.final_path)?;
-                    std::fs::rename(&temp, &self.final_path)?;
-                    return Ok(());
-                }
-                #[cfg(not(windows))]
-                {
-                    // Unix rename replaces atomically; a failure is a
-                    // filesystem-level problem. The temp file stays
-                    // behind on disk: temp_path was taken above, so the
-                    // handle's Drop removes nothing on this path.
-                    Err(e)
-                }
-            }
-        }
-    }
-}
-
-impl Write for OutfileHandle {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.writer.as_mut().unwrap().write(buf)
-    }
-    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
-        self.writer.as_mut().unwrap().write_all(buf)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.writer.as_mut().unwrap().flush()
-    }
-}
-
-impl Drop for OutfileHandle {
-    /// Unfinished: the temporary file never becomes the output, so a failed
-    /// operation leaves the destination exactly as it was.
-    fn drop(&mut self) {
-        if let Some(temp) = self.temp_path.take() {
-            let _ = std::fs::remove_file(&temp);
-        }
-    }
-}
-
-/// The output file is written to a temporary file and renamed into the
-/// destination only at the end, so an `outfile` naming the input file
-/// survives the whole read, and the rename (or, on windows, the
-/// remove+rename) in `OutfileHandle::finish` then replaces the input with
-/// the ciphertext or plaintext. The check refuses that before anything
-/// is read: catch the same path spelled two ways and symlinks via
-/// canonicalization; on Unix, also catch hardlinks via the device and
-/// inode numbers.
-fn check_outfile_is_not_infile<P: AsRef<Path>>(
-    infile: &File,
+/// Refuse an `outfile` that spells, resolves, or links to the open input
+/// file. The operation's opener calls this right before the destination
+/// is opened for writing, so `File::create` can never truncate the
+/// still-open input. Same path spelled two ways and symlinks via
+/// canonicalization; on Unix, also hardlinks via the device and inode
+/// numbers.
+fn check_outfile_is_not_infile(
+    in_meta: &std::fs::Metadata,
     infile_path: &Path,
-    outfile: P,
+    outfile: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let outfile = outfile.as_ref();
     let out_meta = match std::fs::metadata(outfile) {
         Ok(meta) => meta,
         // Nothing there to destroy: `File::create` will make a new file.
@@ -216,12 +119,11 @@ fn check_outfile_is_not_infile<P: AsRef<Path>>(
     #[cfg(unix)]
     let same_inode = {
         use std::os::unix::fs::MetadataExt;
-        let in_meta = infile.metadata()?;
         in_meta.dev() == out_meta.dev() && in_meta.ino() == out_meta.ino()
     };
     #[cfg(not(unix))]
     let same_inode = {
-        let _ = (&infile, &out_meta);
+        let _ = (&in_meta, &out_meta);
         false
     };
 
@@ -281,31 +183,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let stdout = std::io::stdout();
-    let open_outfile = |infile: &File,
-                        infile_path: &Path,
-                        outfile: Option<&Path>|
-     -> Result<
-        OutfileHandle,
-        Box<dyn std::error::Error>,
-    > {
-        if let Some(outfile) = outfile {
-            check_outfile_is_not_infile(infile, infile_path, outfile)?;
-            let temp_path = temp_output_path(outfile);
-            let writer =
-                Box::new(File::create(&temp_path)?) as Box<dyn Write>;
-            Ok(OutfileHandle {
-                writer: Some(writer),
-                temp_path: Some(temp_path),
-                final_path: outfile.to_path_buf(),
-            })
-        } else {
-            Ok(OutfileHandle {
-                writer: Some(Box::new(stdout.lock()) as Box<dyn Write>),
-                temp_path: None,
-                final_path: PathBuf::from("/dev/stdout"),
-            })
-        }
-    };
 
     // No catch-all arm: every declared subcommand is advertised by `--help`,
     // so a variant with no arm must be a compile error, not a runtime panic.
@@ -323,19 +200,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let outfile = Some(outfile.as_path());
             #[cfg(not(target_os = "windows"))]
             let outfile = outfile.as_deref();
-            let mut writer =
-                open_outfile(&infile, file.as_ref(), outfile)?;
-            let result = scromble(
+            // The destination is opened for writing only inside the
+            // operation's opener, right after this snapshot of the open
+            // input's identity. The opener runs immediately for encrypt,
+            // so the destination truncates only after the same-file check
+            // passed.
+            let in_meta = infile.metadata()?;
+            #[cfg(target_os = "windows")]
+            let outfile = Some(outfile.as_path());
+            #[cfg(not(target_os = "windows"))]
+            let outfile = outfile.as_deref();
+            let open_outfile = || -> Result<
+                Box<dyn Write>,
+                Box<dyn std::error::Error>,
+            > {
+                match outfile {
+                    Some(outfile) => {
+                        check_outfile_is_not_infile(
+                            &in_meta,
+                            file.as_ref(),
+                            outfile,
+                        )?;
+                        Ok(Box::new(File::create(outfile)?))
+                    }
+                    None => Ok(Box::new(stdout.lock())),
+                }
+            };
+            scromble(
                 password,
                 max_pad_factor,
                 Box::new(infile),
-                Box::new(writer.writer()),
-            );
-            if let Err(e) = result {
-                drop(writer);
-                return Err(e);
-            }
-            writer.finish()?;
+                open_outfile,
+            )?;
         }
 
         Command::Decrypt { file, outfile } => {
@@ -345,17 +241,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let outfile = Some(outfile.as_path());
             #[cfg(not(target_os = "windows"))]
             let outfile = outfile.as_deref();
-            let mut writer = open_outfile(&infile, &file, outfile)?;
-            let result = descromble(
-                password,
-                Box::new(infile),
-                Box::new(writer.writer()),
-            );
-            if let Err(e) = result {
-                drop(writer);
-                return Err(e);
-            }
-            writer.finish()?;
+            // The opener is deferred into `descromble`, which calls it only
+            // after `HmacTable::new` has verified the whole input: a wrong
+            // password, a changed file, or a too-short file never touches
+            // the destination.
+            let in_meta = infile.metadata()?;
+            #[cfg(target_os = "windows")]
+            let outfile = Some(outfile.as_path());
+            #[cfg(not(target_os = "windows"))]
+            let outfile = outfile.as_deref();
+            let open_outfile = || -> Result<
+                Box<dyn Write>,
+                Box<dyn std::error::Error>,
+            > {
+                match outfile {
+                    Some(outfile) => {
+                        check_outfile_is_not_infile(
+                            &in_meta,
+                            file.as_ref(),
+                            outfile,
+                        )?;
+                        Ok(Box::new(File::create(outfile)?))
+                    }
+                    None => Ok(Box::new(stdout.lock())),
+                }
+            };
+            descromble(password, Box::new(infile), open_outfile)?;
         }
 
         Command::ExplainDesign => {

@@ -30,15 +30,16 @@ pub(crate) fn pad_chunk_len(
     min(buffer_len as u64, remaining_pad) as usize
 }
 
-pub(crate) fn scromble<R, W>(
+pub(crate) fn scromble<R, W, F>(
     pw: Passphrase,
     max_pad_factor: Option<f32>,
     mut reader: Box<R>,
-    mut writer: Box<W>,
+    opener: F,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     W: std::io::Write + ?Sized,
     R: std::io::Read + ?Sized,
+    F: FnOnce() -> Result<Box<W>, Box<dyn std::error::Error>>,
 {
     if let Some(factor) = max_pad_factor {
         if !factor.is_finite()
@@ -48,6 +49,10 @@ where
             return Err(ScrombleError::InvalidPadFactor(factor).into());
         }
     }
+
+    // The destination is opened right away, after only the CLI-level pad
+    // factor check. The same-file check itself lives in the opener.
+    let mut writer = opener()?;
 
     let mut prng = ChaCha20Rng::from_entropy();
     let salt = {
