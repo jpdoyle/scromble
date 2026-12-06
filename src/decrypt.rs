@@ -3,10 +3,116 @@ use crate::errors::ScrombleError;
 use crate::hmac_table::{HmacTable, HMAC_SIZE};
 use crate::keys::{Nonce, Passphrase, RootKey, Salt};
 use core::cmp::min;
-use std::io::{Seek, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::mpsc;
 use std::thread;
 use zeroize::Zeroize;
+
+/// A seekable reader over a list of files, concatenated in argument order.
+/// `descromble` reads and rewinds the concatenated stream through
+/// `HmacTable`, so the whole-file MAC is checked over the exact byte
+/// sequence the parts spell when played back in order.
+pub(crate) struct ConcatReader<R: std::io::Read + std::io::Seek + ?Sized> {
+    parts: Vec<Box<R>>,
+    // The offset each part starts at in the concatenated stream.
+    starts: Vec<u64>,
+    // The current absolute position, and the cached part holding it.
+    pos: u64,
+    idx: usize,
+    total: u64,
+}
+
+impl<R: std::io::Read + std::io::Seek + ?Sized> ConcatReader<R> {
+    /// Lengths are read once at construction and never re-checked: a part
+    /// that is deleted or truncated afterwards presents as a short read,
+    /// which `HmacTable` reports as a format error (TooShort/FileChanged),
+    /// not a silent output.
+    pub(crate) fn new(
+        mut parts: Vec<Box<R>>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut starts = Vec::with_capacity(parts.len());
+        let mut total = 0u64;
+        for part in &mut parts {
+            starts.push(total);
+            total += part.seek(SeekFrom::End(0))?;
+            part.seek(SeekFrom::Start(0))?;
+        }
+        Ok(Self {
+            parts,
+            starts,
+            total,
+            pos: 0,
+            idx: 0,
+        })
+    }
+
+    /// Point `self.idx` at the part that holds `self.pos` (or, for a pos
+    /// at or past the end of the stream, at the last part). Walks forward
+    /// from the cached index, so sequential reads step once per part, not
+    /// once per part per read.
+    fn locate(&mut self) {
+        while self.idx + 1 < self.parts.len()
+            && self.pos >= self.starts[self.idx + 1]
+        {
+            self.idx += 1;
+        }
+        while self.pos < self.starts[self.idx] {
+            self.idx -= 1;
+        }
+    }
+}
+
+impl<R: std::io::Read + std::io::Seek + ?Sized> std::io::Read
+    for ConcatReader<R>
+{
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.total {
+            return Ok(0);
+        }
+        let mut filled = 0usize;
+        while filled < buf.len() && self.pos < self.total {
+            self.locate();
+            let offset = self.pos - self.starts[self.idx];
+            let part = &mut self.parts[self.idx];
+            part.seek(SeekFrom::Start(offset))?;
+            match part.read(&mut buf[filled..]) {
+                // A part shorter than its recorded length (its file was
+                // truncated after the length was taken) ends the stream
+                // early; `HmacTable` reports the resulting short input as a
+                // format error instead of silently passing it off as
+                // complete.
+                Ok(0) => break,
+                Ok(bytes_read) => {
+                    self.pos += bytes_read as u64;
+                    filled += bytes_read;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(filled)
+    }
+}
+
+impl<R: std::io::Read + std::io::Seek + ?Sized> std::io::Seek
+    for ConcatReader<R>
+{
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        let target: i128 = match from {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::End(n) => self.total as i128 + n as i128,
+            SeekFrom::Current(n) => self.pos as i128 + n as i128,
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "seek before the start of the stream",
+            ));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
 
 /// `SB||NB`, the salt block followed by the nonce block. `descromble` reads
 /// the whole header out of the FIRST block the HMAC table hands back, so that

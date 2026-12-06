@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use crate::decrypt::descromble;
+use crate::decrypt::{descromble, ConcatReader};
 use crate::encrypt::scromble;
 use crate::errors::ScrombleError;
 use crate::keys::Passphrase;
@@ -60,18 +60,19 @@ enum Command {
     /// Check the MAC and decrypt. Returns a nonzero error if anything
     /// fails.
     Decrypt {
-        /// The file to be checked and decrypted
+        /// The files to be checked and decrypted, concatenated in
+        /// argument order
         #[structopt(parse(from_os_str))]
-        file: PathBuf,
+        files: Vec<PathBuf>,
 
         /// The output file (required; stdout output is not offered on
         /// windows)
         #[cfg(target_os = "windows")]
-        #[structopt(parse(from_os_str))]
+        #[structopt(long, parse(from_os_str))]
         outfile: PathBuf,
         /// The output file (stdout if not provided)
         #[cfg(not(target_os = "windows"))]
-        #[structopt(parse(from_os_str))]
+        #[structopt(long, parse(from_os_str))]
         outfile: Option<PathBuf>,
     },
 
@@ -96,11 +97,13 @@ enum Command {
 /// still-open input. Same path spelled two ways and symlinks via
 /// canonicalization; on Unix, also hardlinks via the device and inode
 /// numbers.
-fn check_outfile_is_not_infile(
-    in_meta: &std::fs::Metadata,
-    infile_path: &Path,
+fn check_outfile_is_not_infile<'a, I>(
+    in_paths: I,
     outfile: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    I: IntoIterator<Item = (&'a Path, &'a std::fs::Metadata)>,
+{
     let out_meta = match std::fs::metadata(outfile) {
         Ok(meta) => meta,
         // Nothing there to destroy: `File::create` will make a new file.
@@ -108,27 +111,30 @@ fn check_outfile_is_not_infile(
         Err(e) => return Err(e.into()),
     };
 
-    let same_path = match (
-        std::fs::canonicalize(infile_path),
-        std::fs::canonicalize(outfile),
-    ) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    };
+    for (infile_path, in_meta) in in_paths {
+        let same_path = match (
+            std::fs::canonicalize(infile_path),
+            std::fs::canonicalize(outfile),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
 
-    #[cfg(unix)]
-    let same_inode = {
-        use std::os::unix::fs::MetadataExt;
-        in_meta.dev() == out_meta.dev() && in_meta.ino() == out_meta.ino()
-    };
-    #[cfg(not(unix))]
-    let same_inode = {
-        let _ = (&in_meta, &out_meta);
-        false
-    };
+        #[cfg(unix)]
+        let same_inode = {
+            use std::os::unix::fs::MetadataExt;
+            in_meta.dev() == out_meta.dev()
+                && in_meta.ino() == out_meta.ino()
+        };
+        #[cfg(not(unix))]
+        let same_inode = {
+            let _ = (&in_meta, &out_meta);
+            false
+        };
 
-    if same_path || same_inode {
-        return Err(ScrombleError::OutfileIsInfile.into());
+        if same_path || same_inode {
+            return Err(ScrombleError::OutfileIsInfile.into());
+        }
     }
 
     Ok(())
@@ -206,10 +212,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // so the destination truncates only after the same-file check
             // passed.
             let in_meta = infile.metadata()?;
-            #[cfg(target_os = "windows")]
-            let outfile = Some(outfile.as_path());
-            #[cfg(not(target_os = "windows"))]
-            let outfile = outfile.as_deref();
             let open_outfile = || -> Result<
                 Box<dyn Write>,
                 Box<dyn std::error::Error>,
@@ -217,8 +219,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match outfile {
                     Some(outfile) => {
                         check_outfile_is_not_infile(
-                            &in_meta,
-                            file.as_ref(),
+                            [(file.as_path(), &in_meta)],
                             outfile,
                         )?;
                         Ok(Box::new(File::create(outfile)?))
@@ -234,22 +235,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
         }
 
-        Command::Decrypt { file, outfile } => {
+        Command::Decrypt { files, outfile } => {
             let password = Passphrase(rpassword::read_password()?.into());
-            let infile = File::open(&file)?;
+            // The parts are opened together, before any pass, and their
+            // lengths are read once here: a part that disappears or shrinks
+            // afterwards shows up as a short read, which `HmacTable`
+            // reports as a format error instead of silently passing the
+            // concatenation off as complete.
+            let mut parts = Vec::with_capacity(files.len());
+            let mut in_paths = Vec::with_capacity(files.len());
+            for path in &files {
+                let infile = File::open(path)?;
+                in_paths.push((path.as_path(), infile.metadata()?));
+                parts.push(Box::new(infile));
+            }
             #[cfg(target_os = "windows")]
             let outfile = Some(outfile.as_path());
             #[cfg(not(target_os = "windows"))]
             let outfile = outfile.as_deref();
             // The opener is deferred into `descromble`, which calls it only
-            // after `HmacTable::new` has verified the whole input: a wrong
-            // password, a changed file, or a too-short file never touches
-            // the destination.
-            let in_meta = infile.metadata()?;
-            #[cfg(target_os = "windows")]
-            let outfile = Some(outfile.as_path());
-            #[cfg(not(target_os = "windows"))]
-            let outfile = outfile.as_deref();
+            // after `HmacTable::new` has verified the whole concatenated
+            // stream: a wrong password, a changed file, or a too-short file
+            // never touches the destination.
             let open_outfile = || -> Result<
                 Box<dyn Write>,
                 Box<dyn std::error::Error>,
@@ -257,8 +264,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match outfile {
                     Some(outfile) => {
                         check_outfile_is_not_infile(
-                            &in_meta,
-                            file.as_ref(),
+                            in_paths.iter().map(|(path, meta)| (*path, meta)),
                             outfile,
                         )?;
                         Ok(Box::new(File::create(outfile)?))
@@ -266,7 +272,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None => Ok(Box::new(stdout.lock())),
                 }
             };
-            descromble(password, Box::new(infile), open_outfile)?;
+            let reader = ConcatReader::new(parts)?;
+            descromble(password, Box::new(reader), open_outfile)?;
         }
 
         Command::ExplainDesign => {

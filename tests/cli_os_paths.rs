@@ -111,8 +111,9 @@ fn decrypt_accepts_a_non_utf8_outfile() {
     let recovered = non_utf8_path(&dir, "out.dec");
     let (rc, stderr) = run(&[
         OsStr::new("decrypt"),
-        ciphertext.as_os_str(),
+        OsStr::new("--outfile"),
         recovered.as_os_str(),
+        ciphertext.as_os_str(),
     ]);
 
     assert!(!stderr.contains("panicked"), "decrypt panicked: {}", stderr);
