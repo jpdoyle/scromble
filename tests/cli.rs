@@ -217,13 +217,14 @@ fn an_undeclared_subcommand_is_rejected_without_a_panic() {
     );
 }
 
-/// Decrypting out of a list of part files concatenates the parts in
-/// argument order, so a ciphertext split into parts (the `scromble
-/// encrypt <big-file> | split - file.enc.part-` pattern) decrypts back to
-/// one stream when the parts are handed over in `split`'s order, whether
-/// it goes to stdout or an `--outfile`.
+/// Decrypt-concat takes a list of part files, concatenated in argument
+/// order, and decrypts the concatenation back to one stream (the
+/// `scromble encrypt <big-file> | split - file.enc.part-` pattern): when
+/// the parts are handed over in `split`'s order it decrypts, and any
+/// other order spells a different byte stream that the whole-file MAC
+/// rejects; the same parts also decrypt through `--outfile`.
 #[test]
-fn decrypt_concatenates_part_files() {
+fn decrypt_concat_parts_and_out_of_order_parts() {
     let dir = scratch_path("concat-parts");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -261,7 +262,7 @@ fn decrypt_concatenates_part_files() {
     // In order, through stdout.
     let in_order = run(
         &[
-            "decrypt",
+            "decrypt-concat",
             parts[0].to_str().unwrap(),
             parts[1].to_str().unwrap(),
             parts[2].to_str().unwrap(),
@@ -271,7 +272,7 @@ fn decrypt_concatenates_part_files() {
     assert_eq!(
         in_order.code,
         Some(0),
-        "decrypt failed: {}",
+        "decrypt-concat failed: {}",
         in_order.stderr
     );
     assert_eq!(in_order.stdout, expected);
@@ -281,7 +282,7 @@ fn decrypt_concatenates_part_files() {
     // silently reordered output.
     let swapped = run(
         &[
-            "decrypt",
+            "decrypt-concat",
             parts[2].to_str().unwrap(),
             parts[0].to_str().unwrap(),
             parts[1].to_str().unwrap(),
@@ -295,7 +296,7 @@ fn decrypt_concatenates_part_files() {
     let out = dir.join("out.bin");
     let through_flag = run(
         &[
-            "decrypt",
+            "decrypt-concat",
             parts[0].to_str().unwrap(),
             parts[1].to_str().unwrap(),
             parts[2].to_str().unwrap(),
@@ -307,7 +308,7 @@ fn decrypt_concatenates_part_files() {
     assert_eq!(
         through_flag.code,
         Some(0),
-        "decrypt failed: {}",
+        "decrypt-concat failed: {}",
         through_flag.stderr
     );
     assert_eq!(std::fs::read(&out).unwrap(), plaintext);
@@ -344,12 +345,7 @@ fn decrypt_failure_leaves_a_preexisting_outfile_untouched() {
     std::fs::write(&out, b"OLD DECRYPT RESULT\n").unwrap();
 
     let r = run(
-        &[
-            "decrypt",
-            ct.to_str().unwrap(),
-            "--outfile",
-            out.to_str().unwrap(),
-        ],
+        &["decrypt", ct.to_str().unwrap(), out.to_str().unwrap()],
         b"notmypassword\n",
     );
     assert_ne!(r.code, Some(0), "a wrong password must not decrypt");
@@ -364,12 +360,7 @@ fn decrypt_failure_leaves_a_preexisting_outfile_untouched() {
 
     // A good decrypt must still replace it.
     let r = run(
-        &[
-            "decrypt",
-            ct.to_str().unwrap(),
-            "--outfile",
-            out.to_str().unwrap(),
-        ],
+        &["decrypt", ct.to_str().unwrap(), out.to_str().unwrap()],
         b"mypassword\n",
     );
     assert_eq!(r.code, Some(0), "decrypt failed: {}", r.stderr);

@@ -38,8 +38,9 @@ the program, and if you redirect `stdout` to a file causes bytes to be
 interpreted as UTF-8, then converted to UTF-16le with a byte order
 marker and some extra data. I'm working on understanding how on earth
 to deal with that, but for now, please use
-`scromble encrypt <infile> <outfile>`
-and `scromble decrypt <infiles...> --outfile <outfile>`.
+`scromble encrypt <infile> <outfile>`,
+`scromble decrypt <infile> <outfile>`,
+and `scromble decrypt-concat <infiles...> --outfile <outfile>`.
 
 Example usage
 =============
@@ -67,7 +68,7 @@ stdout as shown here, or `--outfile`):
     $ rm mydata.txt
     $ split -b 1M - mydata.enc.part-
     $ rm mydata.enc
-    $ echo mypassword | scromble decrypt mydata.enc.part-* >mydata.txt
+    $ echo mypassword | scromble decrypt-concat mydata.enc.part-* >mydata.txt
     # should be empty
     $ diff mydata.orig mydata.txt
 

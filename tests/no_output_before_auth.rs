@@ -45,16 +45,10 @@ fn run(
     outfile: &Path,
     password: &str,
 ) -> bool {
-    // encrypt takes its outfile positionally; decrypt takes it as an
-    // --outfile flag, because a files list in front of an optional
-    // positional is ambiguous in argv.
-    let mut args = vec![std::ffi::OsStr::new(subcmd), infile.as_os_str()];
-    if subcmd == "decrypt" {
-        args.push(std::ffi::OsStr::new("--outfile"));
-    }
-    args.push(outfile.as_os_str());
     let mut child = Command::new(env!("CARGO_BIN_EXE_scromble"))
-        .args(&args)
+        .arg(subcmd)
+        .arg(infile)
+        .arg(outfile)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -60,6 +60,27 @@ enum Command {
     /// Check the MAC and decrypt. Returns a nonzero error if anything
     /// fails.
     Decrypt {
+        /// The file to be checked and decrypted
+        #[structopt(parse(from_os_str))]
+        file: PathBuf,
+
+        /// The output file (required; stdout output is not offered on
+        /// windows)
+        #[cfg(target_os = "windows")]
+        #[structopt(parse(from_os_str))]
+        outfile: PathBuf,
+        /// The output file (stdout if not provided)
+        #[cfg(not(target_os = "windows"))]
+        #[structopt(parse(from_os_str))]
+        outfile: Option<PathBuf>,
+    },
+
+    /// Concatenate the given files, check the MAC over the concatenation,
+    /// and decrypt it. Returns a nonzero error if anything fails.
+    /// A use pattern is `split`-part ciphertexts:
+    /// `scromble encrypt <big-file> | split - file.enc.part-`, then
+    /// `scromble decrypt-concat file.enc.part-*`.
+    DecryptConcat {
         /// The files to be checked and decrypted, concatenated in
         /// argument order
         #[structopt(parse(from_os_str))]
@@ -68,11 +89,11 @@ enum Command {
         /// The output file (required; stdout output is not offered on
         /// windows)
         #[cfg(target_os = "windows")]
-        #[structopt(long, parse(from_os_str))]
+        #[structopt(long, short = 'o', parse(from_os_str))]
         outfile: PathBuf,
         /// The output file (stdout if not provided)
         #[cfg(not(target_os = "windows"))]
-        #[structopt(long, parse(from_os_str))]
+        #[structopt(long, short = 'o', parse(from_os_str))]
         outfile: Option<PathBuf>,
     },
 
@@ -235,7 +256,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
         }
 
-        Command::Decrypt { files, outfile } => {
+        Command::Decrypt { file, outfile } => {
+            let password = Passphrase(rpassword::read_password()?.into());
+            let infile = File::open(&file)?;
+            #[cfg(target_os = "windows")]
+            let outfile = Some(outfile.as_path());
+            #[cfg(not(target_os = "windows"))]
+            let outfile = outfile.as_deref();
+            // The opener is deferred into `descromble`, which calls it only
+            // after `HmacTable::new` has verified the whole input: a wrong
+            // password, a changed file, or a too-short file never touches
+            // the destination.
+            let in_meta = infile.metadata()?;
+            let open_outfile = || -> Result<
+                Box<dyn Write>,
+                Box<dyn std::error::Error>,
+            > {
+                match outfile {
+                    Some(outfile) => {
+                        check_outfile_is_not_infile(
+                            [(file.as_path(), &in_meta)],
+                            outfile,
+                        )?;
+                        Ok(Box::new(File::create(outfile)?))
+                    }
+                    None => Ok(Box::new(stdout.lock())),
+                }
+            };
+            descromble(password, Box::new(infile), open_outfile)?;
+        }
+
+        Command::DecryptConcat { files, outfile } => {
             let password = Passphrase(rpassword::read_password()?.into());
             // The parts are opened together, before any pass, and their
             // lengths are read once here: a part that disappears or shrinks

@@ -154,7 +154,7 @@ fn decrypt_refuses_an_outfile_that_is_the_ciphertext() {
     let encrypted = fs::read(&ciphertext).unwrap();
 
     let rc = run(
-        &[Path::new("decrypt"), Path::new("--outfile"), &ciphertext],
+        &[Path::new("decrypt"), &ciphertext, &ciphertext],
         &ciphertext,
     );
     assert_ne!(
@@ -173,15 +173,7 @@ fn decrypt_refuses_an_outfile_that_is_the_ciphertext() {
     // Control: distinct paths still round-trip.
     let recovered = dir.join("plain.out");
     assert_eq!(
-        run(
-            &[
-                Path::new("decrypt"),
-                Path::new("--outfile"),
-                &recovered,
-                &ciphertext,
-            ],
-            &recovered,
-        ),
+        run(&[Path::new("decrypt"), &ciphertext, &recovered], &recovered),
         Some(0)
     );
     assert_eq!(fs::read(&recovered).unwrap(), PLAINTEXT);
