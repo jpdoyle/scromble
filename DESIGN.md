@@ -128,7 +128,8 @@ Maximum Pad Scale
 -----------------
 
 The maximum pad scale `MAXPAD` used when encrypting can be manually set
-with `--pad-factor`. If it is not manually set, it is chosen as follows:
+with `--max-pad-factor` (a value between 0 and 100). If it is not
+manually set, it is chosen as follows:
 
 - `1.0`, if `length(PT) <= 2048`
 - `1.0 - 0.8*(length(PT)-2048)/(65536 - 2048)`,
