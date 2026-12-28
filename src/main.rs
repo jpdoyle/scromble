@@ -184,127 +184,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let stdout = std::io::stdout();
 
-    // No catch-all arm: every declared subcommand is advertised by `--help`,
-    // so a variant with no arm must be a compile error, not a runtime panic.
-    // The passphrase is read inside the arms that need one, so the
-    // subcommands that handle no key material never prompt for a secret.
+    let password = Passphrase(rpassword::read_password()?.into());
+
+
+    let setup_file = |file,outfile| {
+        let infile = File::open(&file)?;
+        #[cfg(target_os = "windows")]
+        let outfile = Some(outfile.as_path());
+        #[cfg(not(target_os = "windows"))]
+        let outfile = outfile.as_deref();
+
+        let in_meta = infile.metadata()?;
+        #[cfg(target_os = "windows")]
+        let outfile = Some(outfile.as_path());
+        #[cfg(not(target_os = "windows"))]
+        let outfile = outfile.as_deref();
+        (infile, || -> Result<
+            Box<dyn Write>,
+            Box<dyn std::error::Error>,
+        > {
+            match outfile {
+                Some(outfile) => {
+                    check_outfile_is_not_infile(
+                        &in_meta,
+                        file.as_ref(),
+                        outfile,
+                    )?;
+                    Ok(Box::new(File::create(outfile)?))
+                }
+                None => Ok(Box::new(stdout.lock())),
+            }
+        })
+    };
+
     match args {
         Command::Encrypt {
             max_pad_factor,
             file,
             outfile,
         } => {
-            let password = Passphrase(rpassword::read_password()?.into());
-            let infile = File::open(&file)?;
-            #[cfg(target_os = "windows")]
-            let outfile = Some(outfile.as_path());
-            #[cfg(not(target_os = "windows"))]
-            let outfile = outfile.as_deref();
-            // The destination is opened for writing only inside the
-            // operation's opener, right after this snapshot of the open
-            // input's identity. The opener runs immediately for encrypt,
-            // so the destination truncates only after the same-file check
-            // passed.
-            let in_meta = infile.metadata()?;
-            #[cfg(target_os = "windows")]
-            let outfile = Some(outfile.as_path());
-            #[cfg(not(target_os = "windows"))]
-            let outfile = outfile.as_deref();
-            let open_outfile = || -> Result<
-                Box<dyn Write>,
-                Box<dyn std::error::Error>,
-            > {
-                match outfile {
-                    Some(outfile) => {
-                        check_outfile_is_not_infile(
-                            &in_meta,
-                            file.as_ref(),
-                            outfile,
-                        )?;
-                        Ok(Box::new(File::create(outfile)?))
-                    }
-                    None => Ok(Box::new(stdout.lock())),
-                }
-            };
+            let (infile,open_outfile) = setup_file(file,outfile);
             scromble(
                 password,
                 max_pad_factor,
                 Box::new(infile),
-                open_outfile,
+                setup_file(file,outfile),
             )?;
         }
 
         Command::Decrypt { file, outfile } => {
-            let password = Passphrase(rpassword::read_password()?.into());
-            let infile = File::open(&file)?;
-            #[cfg(target_os = "windows")]
-            let outfile = Some(outfile.as_path());
-            #[cfg(not(target_os = "windows"))]
-            let outfile = outfile.as_deref();
-            // The opener is deferred into `descromble`, which calls it only
-            // after `HmacTable::new` has verified the whole input: a wrong
-            // password, a changed file, or a too-short file never touches
-            // the destination.
-            let in_meta = infile.metadata()?;
-            #[cfg(target_os = "windows")]
-            let outfile = Some(outfile.as_path());
-            #[cfg(not(target_os = "windows"))]
-            let outfile = outfile.as_deref();
-            let open_outfile = || -> Result<
-                Box<dyn Write>,
-                Box<dyn std::error::Error>,
-            > {
-                match outfile {
-                    Some(outfile) => {
-                        check_outfile_is_not_infile(
-                            &in_meta,
-                            file.as_ref(),
-                            outfile,
-                        )?;
-                        Ok(Box::new(File::create(outfile)?))
-                    }
-                    None => Ok(Box::new(stdout.lock())),
-                }
-            };
+            let (infile,open_outfile) = setup_file(file,outfile);
             descromble(password, Box::new(infile), open_outfile)?;
         }
 
-        Command::ExplainDesign => {
-            let design_str = include_str!("../DESIGN.md");
-            print!("{design_str}");
-        }
-
-        Command::GenCompletion {
-            which_shell: None, ..
-        } => {
-            for x in Shell::value_variants() {
-                println!("{x}");
-            }
-        }
-
-        Command::GenCompletion {
-            which_shell: Some(shell),
-            outdir,
-        } => {
-            let shell = Shell::from_str(shell.as_str(), true)?;
-            match outdir {
-                None => {
-                    generate(
-                        shell,
-                        &mut Command::clap(),
-                        "scromble",
-                        &mut std::io::stdout(),
-                    );
-                }
-                Some(outdir) => {
-                    generate_to(
-                        shell,
-                        &mut Command::clap(),
-                        "scromble",
-                        outdir,
-                    )?;
-                }
-            }
+        // all other cases should already have been handled
+        _ => {
+            unimplemented!();
         }
     }
     Ok(())

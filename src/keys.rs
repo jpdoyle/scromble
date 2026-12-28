@@ -38,7 +38,8 @@ where
     <&GenericArray<u8, N>>::from(hasher.finalize().as_bytes()).clone()
 }
 
-/// An root-key sized buffer that is zeroized on drop.
+/// An root-key sized buffer that is zeroized on drop. TODO: figure out if
+/// Rust actually can guarantee anything at all about this pattern.
 struct KeyChunk([u8; ROOT_KEY_LEN]);
 impl Drop for KeyChunk {
     fn drop(&mut self) {
@@ -114,14 +115,16 @@ impl RootKey {
             hash_with_tag(a2id, "argon2id")?
         };
 
-        let rk =
+        let mut rk =
             key2b::<U64>(&[0u8; 64], &["root".as_bytes(), &rk_i, &rk_id]);
         let ret = Self(SecretBox::<RootKeyInner>::init_with_mut(|r| {
             r.0.copy_from_slice(rk.as_slice());
         }));
-        // the root key itself has been copied under `Secret`; scrub the copy.
-        let mut rk = rk;
+
+        // best-effort scrub of the local copy of the root key. Can't use
+        // KeyChunk bc it's a GenericArray
         rk.as_mut_slice().zeroize();
+
         Ok(ret)
     }
 
