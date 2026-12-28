@@ -1,5 +1,6 @@
 #![deny(warnings)]
 use std::io::{SeekFrom,ErrorKind,Seek};
+use core::cmp::min;
 
 /// A seekable reader over a list of files, concatenated in argument order.
 pub(crate) struct ConcatReader<R: std::io::Read + std::io::Seek + ?Sized> {
@@ -27,6 +28,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> ConcatReader<R> {
                 final_parts.push(part);
             }
         }
+        assert_eq!(final_parts.len(),starts.len());
         Ok(Self {
             parts: final_parts,
             starts,
@@ -37,7 +39,8 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> ConcatReader<R> {
     }
 
     fn idx_for(&self, pos: u64) -> usize {
-        self.starts.partition_point(|&v| v <= pos)
+
+        min(self.starts.len()-1,self.starts.partition_point(|&v| v <= pos))
     }
 }
 
@@ -54,7 +57,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> std::io::Read
         let part = &mut self.parts[self.idx];
         let ret = part.read(buf);
         if let Ok(filled) = ret.as_ref() {
-            self.idx += filled;
+            self.pos += *filled as u64;
         }
         ret
     }
