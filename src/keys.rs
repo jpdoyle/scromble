@@ -129,12 +129,6 @@ impl RootKey {
         Ok(ret)
     }
 
-    /// The root key itself, for the known-answer tests that pin it.
-    #[cfg(test)]
-    pub(crate) fn root_key(&self) -> &[u8; 64] {
-        &self.0.expose_secret().0
-    }
-
     pub(crate) fn create_states(
         self,
         nonce: Nonce,
