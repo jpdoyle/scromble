@@ -27,7 +27,7 @@ use crate::concat_reader::ConcatReader;
 
 
 #[derive(Debug, clap::StructOpt)]
-#[structopt(name = "scromble",
+#[structopt(name = "scromble", version,
 about = concat!(
 "Symmetric, randomized, authenticated encryption/decryption\n\n",
 "Passphrases are read from stdin (until newline or eof).\n",
