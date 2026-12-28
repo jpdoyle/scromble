@@ -1,4 +1,5 @@
-use crate::decrypt::{descromble, ConcatReader};
+#![deny(warnings)]
+use crate::decrypt::descromble;
 use crate::encrypt::pad_chunk_len;
 use crate::encrypt::scromble;
 use crate::keys::Passphrase;

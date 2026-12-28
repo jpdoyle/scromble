@@ -1,3 +1,4 @@
+#![deny(warnings)]
 use crate::errors::ScrombleError;
 use crate::keys::{Nonce, NonceBlock, Passphrase, RootKey, Salt};
 use conv::ApproxFrom;
@@ -77,7 +78,7 @@ where
         mpsc::sync_channel::<(Box<[u8; BUF_SIZE]>, usize)>(CHAN_SIZE);
     let (buf_send, buf_recv) =
         mpsc::sync_channel::<Box<[u8; BUF_SIZE]>>(CHAN_SIZE);
-    for i in 1..CHAN_SIZE {
+    for _ in 1..CHAN_SIZE {
         buf_send.send(Box::new([0u8; BUF_SIZE])).unwrap();
     }
     let writer_thread = thread::spawn(move || {

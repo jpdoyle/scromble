@@ -1,19 +1,18 @@
-use crate::chacha::CipherState;
+#![deny(warnings)]
 use crate::errors::ScrombleError;
-use crate::hmac_table::{HmacTable, HMAC_SIZE};
+use crate::hmac_table::HmacTable;
 use crate::keys::{Nonce, Passphrase, RootKey, Salt};
 use core::cmp::min;
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, Write};
 use std::sync::mpsc;
 use std::thread;
-use zeroize::Zeroize;
 
 /// How many bytes of an `available`-byte block still belong to the plaintext.
 pub(crate) fn output_amount_to_write(
     available: usize,
     correct_size: u64,
     bytes_written: u64,
-) -> Result<u64, ScrombleError> {
+) -> Result<usize, ScrombleError> {
     let remaining = correct_size
         .checked_sub(bytes_written)
         .ok_or(ScrombleError::Overflow)?;
@@ -69,27 +68,26 @@ where
     let mut writer = open_outfile()?;
     let mut cipher = cipher;
 
-    let mut correct_size = 0;
     let mut bytes_written = 0u64;
 
     if let Some(mut buf) = mac_table.next(vec![])? {
         if buf.len() < 64 + 64 {
-            return Err(ScrombleError::TooShort);
+            return Err(ScrombleError::TooShort.into());
         }
         if &buf[..64] != &salt.0 || &buf[64..88] != nonce.0.as_slice() {
-            return Err(ScrombleError::FileChanged);
+            return Err(ScrombleError::FileChanged.into());
         }
 
 
         let supposed_size = {
             cipher.try_seek(total_size - 128 - 64 - 8)?;
             // unwrap can't fail: the available keystream is longer than 2^64
-            cipher.try_apply_keystream(last_8).unwrap();
-            let ret = u64::from_le_bytes(*last_8);
+            cipher.try_apply_keystream(&mut last_8).unwrap();
+            let ret = u64::from_le_bytes(last_8);
             ret
         };
 
-        correct_size = min(supposed_size, total_size - 128 - 64 - 8);
+        let correct_size = min(supposed_size, total_size - 128 - 64 - 8);
 
         cipher.try_seek(0u64)?;
 
@@ -132,7 +130,7 @@ where
             ct_send.send((block, amount_to_write)).unwrap();
 
             for pt in pt_recv.try_iter() {
-                let (mut pt, len) = pt?;
+                let (pt, len) = pt?;
                 writer.write_all(&pt[..len])?;
 
                 buf = pt;
@@ -141,10 +139,8 @@ where
 
         drop(ct_send);
         for pt in pt_recv.iter() {
-            let (mut pt, len) = pt?;
+            let (pt, len) = pt?;
             writer.write_all(&pt[..len])?;
-
-            buf = pt;
         }
 
         decrypt_thread.join().unwrap();

@@ -1,9 +1,9 @@
+#![deny(warnings)]
 use std::fmt;
 
 pub(crate) enum ScrombleError {
     TooShort,
     BadHmac,
-    BadLength,
     FileChanged,
     Overflow,
     OutfileIsInfile,

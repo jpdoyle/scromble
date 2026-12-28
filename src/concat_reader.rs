@@ -1,3 +1,5 @@
+#![deny(warnings)]
+use std::io::{SeekFrom,ErrorKind,Seek};
 
 /// A seekable reader over a list of files, concatenated in argument order.
 pub(crate) struct ConcatReader<R: std::io::Read + std::io::Seek + ?Sized> {
@@ -11,12 +13,12 @@ pub(crate) struct ConcatReader<R: std::io::Read + std::io::Seek + ?Sized> {
 
 impl<R: std::io::Read + std::io::Seek + ?Sized> ConcatReader<R> {
     pub(crate) fn new(
-        mut parts: Vec<Box<R>>,
+        parts: Vec<Box<R>>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut starts = Vec::with_capacity(parts.len());
         let mut final_parts = Vec::with_capacity(parts.len());
         let mut total = 0u64;
-        for part in parts.into_iter_mut() {
+        for mut part in parts.into_iter() {
             let len = part.seek(SeekFrom::End(0))?;
             part.seek(SeekFrom::Start(0))?;
             if len > 0 {
@@ -35,7 +37,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> ConcatReader<R> {
     }
 
     fn idx_for(&self, pos: u64) -> usize {
-        self.starts.partition_point(|&v| v <= pos).unwrap()
+        self.starts.partition_point(|&v| v <= pos)
     }
 }
 
@@ -47,10 +49,10 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> std::io::Read
             return Ok(0);
         }
         if self.idx < self.parts.len()-1 && self.pos >= self.starts[self.idx+1] {
-            self.seek(SeekFrom::Start(self.idx))?;
+            self.seek(SeekFrom::Start(self.pos))?;
         }
         let part = &mut self.parts[self.idx];
-        let ret = part.read(&mut buf[filled..]);
+        let ret = part.read(buf);
         if let Ok(filled) = ret.as_ref() {
             self.idx += filled;
         }
@@ -74,7 +76,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> std::io::Seek
             ));
         }
         let pos = target as u64;
-        let idx = self.idx_for(self);
+        let idx = self.idx_for(pos);
         self.parts[idx].seek(SeekFrom::Start(self.pos - self.starts[idx]))?;
         self.pos = pos;
         self.idx = idx;

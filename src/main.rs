@@ -1,5 +1,4 @@
 #![deny(warnings)]
-#![allow(unused)]
 
 #[cfg(test)]
 extern crate quickcheck_macros;
@@ -10,6 +9,7 @@ mod encrypt;
 mod errors;
 mod hmac_table;
 mod keys;
+mod concat_reader;
 #[cfg(test)]
 mod tests;
 
@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use crate::decrypt::{descromble, ConcatReader};
+use crate::decrypt::descromble;
 use crate::encrypt::scromble;
 use crate::errors::ScrombleError;
 use crate::keys::Passphrase;
@@ -208,55 +208,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let password = Passphrase(rpassword::read_password()?.into());
 
-
-    let setup_file = |file,outfile| {
-        let infile = File::open(&file)?;
-        #[cfg(target_os = "windows")]
-        let outfile = Some(outfile.as_path());
-        #[cfg(not(target_os = "windows"))]
-        let outfile = outfile.as_deref();
-
-        let in_meta = infile.metadata()?;
-        #[cfg(target_os = "windows")]
-        let outfile = Some(outfile.as_path());
-        #[cfg(not(target_os = "windows"))]
-        let outfile = outfile.as_deref();
-
-        (infile, || -> Result<
-            Box<dyn Write>,
-            Box<dyn std::error::Error>,
-        > {
-            match outfile {
-                Some(outfile) => {
-                    check_outfile_is_not_infile(
-                        &in_meta,
-                        file.as_ref(),
-                        outfile,
-                    )?;
-                    Ok(Box::new(File::create(outfile)?))
-                }
-                None => Ok(Box::new(stdout.lock())),
-            }
-        })
-    };
-
     match args {
         Command::Encrypt {
             max_pad_factor,
             file,
             outfile,
         } => {
-            let (infile,open_outfile) = setup_file(file,outfile);
+            let infile = File::open(&file)?;
+
+            let in_meta = infile.metadata()?;
+            #[cfg(target_os = "windows")]
+            let outfile = Some(outfile.as_path());
+            #[cfg(not(target_os = "windows"))]
+            let outfile = outfile.as_deref();
+
+            let open_outfile = || -> Result<
+                Box<dyn Write>,
+                Box<dyn std::error::Error>,
+            > {
+                match outfile {
+                    Some(outfile) => {
+                        check_outfile_is_not_infile(
+                            vec![(file.as_ref(), &in_meta)].into_iter(),
+                            outfile,
+                        )?;
+                        Ok(Box::new(File::create(outfile)?))
+                    }
+                    None => Ok(Box::new(stdout.lock())),
+                }
+            };
             scromble(
                 password,
                 max_pad_factor,
                 Box::new(infile),
-                setup_file(file,outfile),
+                open_outfile,
             )?;
         }
 
         Command::Decrypt { file, outfile } => {
-            let (infile,open_outfile) = setup_file(file,outfile);
+            let infile = File::open(&file)?;
+
+            let in_meta = infile.metadata()?;
+            #[cfg(target_os = "windows")]
+            let outfile = Some(outfile.as_path());
+            #[cfg(not(target_os = "windows"))]
+            let outfile = outfile.as_deref();
+
+            let open_outfile = || -> Result<
+                Box<dyn Write>,
+                Box<dyn std::error::Error>,
+            > {
+                match outfile {
+                    Some(outfile) => {
+                        check_outfile_is_not_infile(
+                            vec![(file.as_ref(), &in_meta)].into_iter(),
+                            outfile,
+                        )?;
+                        Ok(Box::new(File::create(outfile)?))
+                    }
+                    None => Ok(Box::new(stdout.lock())),
+                }
+            };
+
             descromble(password, Box::new(infile), open_outfile)?;
         }
 

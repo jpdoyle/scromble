@@ -1,3 +1,4 @@
+#![deny(warnings)]
 use crate::errors::ScrombleError;
 use crate::keys::HmacState;
 use core::cmp::min;
