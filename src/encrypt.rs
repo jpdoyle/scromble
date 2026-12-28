@@ -8,27 +8,11 @@ use std::io::{ErrorKind, Write};
 use std::sync::mpsc;
 use std::thread;
 
-/// How much of `PADLEN` to write in one iteration of the pad loop.
-///
-/// `remaining_pad` is a `u64` and the buffer length is a `usize`, so the
-/// minimum has to be taken in `u64`: the result is then bounded by
-/// `buffer_len` and the cast back is lossless at every pointer width.
-/// Casting first -- `min(buffer_len, remaining_pad as usize)` -- truncates on
-/// a 32-bit target, and every multiple of `2^32` truncates to a zero-length
-/// chunk, so the pad loop writes nothing, subtracts nothing and never
-/// terminates.
-pub(crate) fn pad_chunk_len(
-    buffer_len: usize,
-    remaining_pad: u64,
-) -> usize {
-    min(buffer_len as u64, remaining_pad) as usize
-}
-
 pub(crate) fn scromble<R, W, F>(
     pw: Passphrase,
     max_pad_factor: Option<f32>,
     mut reader: Box<R>,
-    opener: F,
+    open_outfile: F,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     W: std::io::Write + ?Sized,
@@ -43,9 +27,7 @@ where
         }
     }
 
-    // The destination is opened right away, after only the CLI-level pad
-    // factor check. The same-file check itself lives in the opener.
-    let mut writer = opener()?;
+    let mut writer = open_outfile()?;
 
     let mut prng = ChaCha20Rng::from_entropy();
     let salt = {
@@ -182,7 +164,8 @@ where
     // write out padding
     let mut remaining_pad = pad_len;
     while remaining_pad > 0 {
-        let bytes_to_add = pad_chunk_len(buffer.len(), remaining_pad);
+        // avoid truncation if the padding size is very large and usize is 32 bits
+        let bytes_to_add = min(buffer.len() as u64, remaining_pad) as usize;
 
         let buf = &mut buffer[..bytes_to_add];
         buf.fill(0);

@@ -4,6 +4,7 @@ use core::cmp::min;
 use std::convert::TryInto;
 use std::io::{ErrorKind, Seek};
 use subtle::ConstantTimeEq;
+
 pub(crate) const HMAC_SIZE: usize = 64;
 
 pub(crate) struct HmacTable<R: std::io::Read + std::io::Seek + ?Sized> {
@@ -14,9 +15,6 @@ pub(crate) struct HmacTable<R: std::io::Read + std::io::Seek + ?Sized> {
     inner_buffer: Vec<u8>,
     hmac: HmacState,
     reader: Box<R>,
-    /// Set once the trailing MAC block has been read back and compared, ie
-    /// once the final checks in `next` have run.
-    finished: bool,
 }
 
 impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
@@ -89,20 +87,16 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
 
         hmac.update(&buf[..(bytes_in_buf - HMAC_SIZE)]);
 
-        if bytes_in_buf >= HMAC_SIZE {
-            let l8b_included = min(8, bytes_in_buf - HMAC_SIZE);
-            let buf_end = bytes_in_buf - HMAC_SIZE;
+        // the very last block contains the hmac and might include some of
+        // the last-8-bytes, where the length is stored.
+        let l8b_included = min(8, bytes_in_buf - HMAC_SIZE);
+        let buf_end = bytes_in_buf - HMAC_SIZE;
 
-            // The trailing segment contributes its `l8b_included` bytes to the
-            // END of the window, so the bytes kept from the last full block
-            // are its LAST `8-l8b_included` -- shift them down before
-            // splicing, or the retained prefix is `l8b_included` bytes too
-            // early and a file `scromble encrypt` itself produced can neither
-            // be decrypted (aborted length) nor decrypt to a full plaintext.
-            last_8_bytes.copy_within(l8b_included.., 0);
-            last_8_bytes[8 - l8b_included..]
-                .copy_from_slice(&buf[buf_end - l8b_included..buf_end]);
-        }
+        // Shift the last 8 bytes buffer to make room for the extra bytes
+        // in the final block
+        last_8_bytes.copy_within(l8b_included.., 0);
+        last_8_bytes[8 - l8b_included..]
+            .copy_from_slice(&buf[buf_end - l8b_included..buf_end]);
 
         let final_mac = *hmac.finalize().as_array();
 
@@ -129,7 +123,6 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
                 hmac: init_hmac,
                 reader,
                 bytes_in_buffer: 0,
-                finished: false,
             },
             total_bytes_read,
             last_8_bytes,
@@ -140,13 +133,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
         &mut self,
         mut buffer: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
-        // `bytes_remaining == 0` is not a stopping condition on its own: when
-        // the MACd region is a whole multiple of `block_size`, the last full
-        // block pulls the trailing MAC block into the carry-over buffer, so
-        // the file is fully read while the final checks below -- including the
-        // comparison of the final MAC against the MAC block the file ends
-        // with -- have not run yet.
-        if self.finished {
+        if self.bytes_remaining == 0 && self.bytes_in_buffer == 0 {
             return Ok(None);
         }
 
@@ -236,7 +223,9 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> HmacTable<R> {
         }
 
         buffer.resize(self.bytes_in_buffer as usize - HMAC_SIZE, 0);
-        self.finished = true;
-        Ok(Some(buffer))
+
+        self.bytes_in_buffer = 0;
+
+        Ok(if buffer.is_empty() { None } else { Some(buffer) })
     }
 }
