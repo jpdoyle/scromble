@@ -1,4 +1,4 @@
-use crate::decrypt::descromble;
+use crate::decrypt::{descromble, ConcatReader};
 use crate::encrypt::pad_chunk_len;
 use crate::encrypt::scromble;
 use crate::keys::Passphrase;
@@ -9,7 +9,8 @@ use crate::keys::{
 use quickcheck::Arbitrary;
 use quickcheck_macros::quickcheck;
 use std::cmp::max;
-use std::io::Cursor;
+use std::io::Read;
+use std::io::{Cursor, Seek, SeekFrom};
 
 use super::*;
 use crate::decrypt::{strip_header, HEADER_SIZE};
@@ -937,4 +938,145 @@ fn encrypt_uncorrelated(file: ScrombleFile) {
 
         assert!(ent > 0.85, "{}: ent = {}", i, ent);
     }
+}
+
+/// Split a ciphertext buffer into `parts_len` parts of roughly equal size
+/// (the last one takes the remainder), the way `split` would spell them.
+fn split_ciphertext(
+    enc_file: &[u8],
+    parts_len: usize,
+) -> Vec<Box<Cursor<Vec<u8>>>> {
+    let per = enc_file.len() / parts_len;
+    let mut starts: Vec<usize> = (0..parts_len)
+        .map(|i| min(i * per, enc_file.len()))
+        .collect();
+    starts.push(enc_file.len());
+    starts
+        .windows(2)
+        .map(|w| Box::new(Cursor::new(Vec::from(&enc_file[w[0]..w[1]]))))
+        .collect()
+}
+
+/// Regression test for checking and decrypting a ciphertext back out of
+/// a list of part files that, concatenated in argument order, spell the
+/// original stream (`scromble encrypt <big-file> | split -
+/// file.enc.part-`). The whole-file MAC is checked over that
+/// concatenation, so the parts must be handed over in the same order
+/// `split` produced them.
+#[quickcheck]
+fn decrypt_from_concatenated_parts(k: u16, file: ScrombleFile) {
+    let mut enc_file = vec![];
+    scromble(
+        Passphrase(file.pw.clone().into()),
+        file.max_pad_factor,
+        Box::new(&file.plaintext[..]),
+        mem_opener(&mut enc_file),
+    )
+    .unwrap();
+
+    let parts = split_ciphertext(&enc_file, (usize::from(k) % 8) + 1);
+    let reader = ConcatReader::new(parts).unwrap();
+    let mut dec_file = vec![];
+    descromble(
+        Passphrase(file.pw.into()),
+        Box::new(reader),
+        mem_opener(&mut dec_file),
+    )
+    .unwrap();
+    assert_eq!(file.plaintext, dec_file);
+}
+
+/// The parts are played back in argument order, so the order the shell
+/// expands `file.enc.part-*` in is the caller's responsibility: a swapped
+/// order spells a different byte stream, and the whole-file MAC (or the
+/// header it guards, whichever is read first) has to reject it instead of
+/// decrypting a silently reordered output.
+#[quickcheck]
+fn parts_in_the_wrong_order_are_rejected(k: u16, file: ScrombleFile) {
+    let parts_len = (usize::from(k) % 8) + 2;
+    let mut enc_file = vec![];
+    scromble(
+        Passphrase(file.pw.clone().into()),
+        file.max_pad_factor,
+        Box::new(&file.plaintext[..]),
+        mem_opener(&mut enc_file),
+    )
+    .unwrap();
+
+    let mut parts = split_ciphertext(&enc_file, parts_len);
+    parts.swap(0, parts_len - 1);
+    let reader = ConcatReader::new(parts).unwrap();
+    let mut dec_file = vec![];
+    let err = descromble(
+        Passphrase(file.pw.into()),
+        Box::new(reader),
+        mem_opener(&mut dec_file),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref::<ScrombleError>(),
+            Some(ScrombleError::BadHmac)
+                | Some(ScrombleError::FileChanged)
+        ),
+        "{}",
+        err
+    );
+    assert!(dec_file.is_empty());
+}
+
+/// A ConcatReader over part files spells the parts in order at every
+/// seek position read: sequential reads and rewinds, reads that straddle
+/// part boundaries, seeks to the start of each part, seeks relative to
+/// the end, and a read at or past the end of the stream all return
+/// exactly the concatenated bytes.
+#[test]
+fn concat_reader_spells_the_parts_in_order() {
+    let expected: Vec<u8> = (0..50u8).collect();
+    let parts: Vec<Box<Cursor<Vec<u8>>>> = [0usize, 5, 20, 30, 49, 50]
+        .windows(2)
+        .map(|w| Box::new(Cursor::new(expected[w[0]..w[1]].to_vec())))
+        .collect();
+    let mut reader = ConcatReader::new(parts).unwrap();
+
+    let mut whole = vec![];
+    reader.read_to_end(&mut whole).unwrap();
+    assert_eq!(whole, expected);
+
+    let mut straddle = [0u8; 30];
+    reader.seek(SeekFrom::Start(0)).unwrap();
+    reader.read_exact(&mut straddle).unwrap();
+    assert_eq!(straddle[..], expected[..30]);
+
+    reader.seek(SeekFrom::Start(0)).unwrap();
+    let mut whole = vec![];
+    reader.read_to_end(&mut whole).unwrap();
+    assert_eq!(whole, expected);
+
+    for start in [0usize, 5, 20, 30, 49].iter() {
+        reader.seek(SeekFrom::Start(*start as u64)).unwrap();
+        let mut part = vec![];
+        reader.read_to_end(&mut part).unwrap();
+        // Each part boundary ends the part, but reads run on through the
+        // next parts: a read that starts at a boundary still sees the rest
+        // of the stream.
+        assert_eq!(part, expected[*start..], "start = {start}");
+    }
+
+    reader.seek(SeekFrom::Start(50)).unwrap();
+    assert_eq!(reader.read(&mut [0u8; 4]).unwrap(), 0);
+    reader.seek(SeekFrom::Start(70)).unwrap();
+    assert_eq!(reader.read(&mut [0u8; 4]).unwrap(), 0);
+
+    reader.seek(SeekFrom::Start(0)).unwrap();
+    reader.seek(SeekFrom::End(-13)).unwrap();
+    let mut tail = vec![];
+    reader.read_to_end(&mut tail).unwrap();
+    assert_eq!(tail, expected[37..]);
+
+    reader.seek(SeekFrom::Start(0)).unwrap();
+    assert!(matches!(
+        reader.seek(SeekFrom::End(-100)),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput
+    ));
 }

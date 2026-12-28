@@ -217,6 +217,105 @@ fn an_undeclared_subcommand_is_rejected_without_a_panic() {
     );
 }
 
+/// Decrypt-concat takes a list of part files, concatenated in argument
+/// order, and decrypts the concatenation back to one stream (the
+/// `scromble encrypt <big-file> | split - file.enc.part-` pattern): when
+/// the parts are handed over in `split`'s order it decrypts, and any
+/// other order spells a different byte stream that the whole-file MAC
+/// rejects; the same parts also decrypt through `--outfile`.
+#[test]
+fn decrypt_concat_parts_and_out_of_order_parts() {
+    let dir = scratch_path("concat-parts");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let plaintext: Vec<u8> =
+        (0..1024usize).map(|i| (i % 251) as u8).collect();
+    let plain = dir.join("plain.txt");
+    let ct = dir.join("plain.enc");
+    std::fs::write(&plain, &plaintext).unwrap();
+
+    assert_eq!(
+        run(
+            &["encrypt", plain.to_str().unwrap(), ct.to_str().unwrap(),],
+            b"mypassword\n"
+        )
+        .code,
+        Some(0),
+        "encrypt failed"
+    );
+
+    // Split the ciphertext into three parts at uncrossed boundaries.
+    let data = std::fs::read(&ct).unwrap();
+    let per = data.len() / 3;
+    let mut starts: Vec<usize> = (0..3).map(|i| i * per).collect();
+    starts.push(data.len());
+    let mut parts = vec![];
+    for (i, w) in starts.windows(2).enumerate() {
+        let p = dir.join(format!("part-{i}"));
+        std::fs::write(&p, &data[w[0]..w[1]]).unwrap();
+        parts.push(p);
+    }
+
+    let expected = String::from_utf8_lossy(&plaintext).into_owned();
+
+    // In order, through stdout.
+    let in_order = run(
+        &[
+            "decrypt-concat",
+            parts[0].to_str().unwrap(),
+            parts[1].to_str().unwrap(),
+            parts[2].to_str().unwrap(),
+        ],
+        b"mypassword\n",
+    );
+    assert_eq!(
+        in_order.code,
+        Some(0),
+        "decrypt-concat failed: {}",
+        in_order.stderr
+    );
+    assert_eq!(in_order.stdout, expected);
+
+    // Any other order spells a different byte stream, and the whole-file
+    // MAC has to reject it with an empty output sink, not decrypt a
+    // silently reordered output.
+    let swapped = run(
+        &[
+            "decrypt-concat",
+            parts[2].to_str().unwrap(),
+            parts[0].to_str().unwrap(),
+            parts[1].to_str().unwrap(),
+        ],
+        b"mypassword\n",
+    );
+    assert_ne!(swapped.code, Some(0), "a reversed order must not decrypt");
+    assert!(swapped.stdout.is_empty());
+
+    // The same parts also decrypt through `--outfile`.
+    let out = dir.join("out.bin");
+    let through_flag = run(
+        &[
+            "decrypt-concat",
+            parts[0].to_str().unwrap(),
+            parts[1].to_str().unwrap(),
+            parts[2].to_str().unwrap(),
+            "--outfile",
+            out.to_str().unwrap(),
+        ],
+        b"mypassword\n",
+    );
+    assert_eq!(
+        through_flag.code,
+        Some(0),
+        "decrypt-concat failed: {}",
+        through_flag.stderr
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), plaintext);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A failed decrypt must not destroy the outfile it was about to replace:
 /// the output file is written to a temporary file and renamed into place
 /// only after the whole operation succeeded.
