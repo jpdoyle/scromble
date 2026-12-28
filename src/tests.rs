@@ -3,8 +3,7 @@ use crate::decrypt::descromble;
 use crate::encrypt::scromble;
 use crate::keys::Passphrase;
 use crate::keys::{
-    argon2i_config, argon2id_config, RootKey,
-    ROOT_KEY_LEN,
+    argon2i_config, argon2id_config, RootKey, ROOT_KEY_LEN,
 };
 use quickcheck::Arbitrary;
 use quickcheck_macros::quickcheck;
@@ -71,6 +70,19 @@ impl Arbitrary for ScrombleFile {
                 })),
         )
     }
+}
+
+#[test]
+fn pad_factor_above_the_old_cap_is_accepted() {
+    let mut encrypted = vec![];
+    scromble(
+        Passphrase("pad-factor".to_owned().into()),
+        Some(101.0),
+        Box::new(&[] as &[u8]),
+        mem_opener(&mut encrypted),
+    )
+    .unwrap();
+    assert!(!encrypted.is_empty());
 }
 
 #[quickcheck]
@@ -189,37 +201,28 @@ fn decoded_length_is_clamped_not_asserted() {
     }
 }
 
-/// `descromble` reads the whole `SB||NB` header out of the first block the
-/// HMAC table hands back, so a block too short to hold it has to come back
-/// as an error and not as an out-of-bounds slice.
+/// Short inputs must be rejected as format errors before an output is
+/// opened, rather than causing an out-of-bounds header access.
 #[test]
-fn first_block_shorter_than_the_header_is_rejected() {
-    // TODO: actually use descromble()
-
-    // let salt = Salt([0x5au8; 64]);
-    // let nonce = Nonce([0x27u8; 24].into());
-
-    // let mut header = vec![0u8; HEADER_SIZE];
-    // header[..64].copy_from_slice(&salt.0);
-    // header[64..88].copy_from_slice(nonce.0.as_slice());
-
-    // // the whole header, followed by three bytes of ciphertext
-    // let mut full = header.clone();
-    // full.extend_from_slice(&[1, 2, 3]);
-    // let stripped = strip_header(&mut full, &salt, &nonce).unwrap();
-    // assert_eq!(stripped, [1, 2, 3]);
-
-    // // one byte short of the header
-    // let mut short = header[..HEADER_SIZE - 1].to_vec();
-    // strip_header(&mut short, &salt, &nonce).unwrap_err();
-
-    // // shorter than the offsets the header comparison itself indexes at
-    // let mut tiny = header[..70].to_vec();
-    // strip_header(&mut tiny, &salt, &nonce).unwrap_err();
-
-    // // an empty block
-    // let mut empty: Vec<u8> = vec![];
-    // strip_header(&mut empty, &salt, &nonce).unwrap_err();
+fn short_headers_are_rejected() {
+    for len in [0, 1, 63, 64, 87, 88, 199] {
+        let input = vec![0u8; len];
+        let mut output = vec![];
+        let err = descromble(
+            Passphrase("short-header".to_owned().into()),
+            Box::new(Cursor::new(input)),
+            mem_opener(&mut output),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<ScrombleError>(),
+                Some(ScrombleError::TooShort)
+            ),
+            "len = {len}: {err}"
+        );
+        assert!(output.is_empty(), "len = {len}");
+    }
 }
 
 /// A `Read + Seek` source that serves `original` during the HMAC-check
@@ -878,4 +881,43 @@ fn concat_reader_spells_the_parts_in_order() {
         reader.seek(SeekFrom::End(-100)),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidInput
     ));
+}
+
+#[test]
+fn concat_reader_handles_empty_parts() {
+    let parts: Vec<Box<Cursor<Vec<u8>>>> =
+        vec![Box::new(Cursor::new(vec![])), Box::new(Cursor::new(vec![]))];
+    let mut reader = ConcatReader::new(parts).unwrap();
+
+    assert_eq!(reader.seek(SeekFrom::Start(0)).unwrap(), 0);
+    assert_eq!(reader.seek(SeekFrom::End(0)).unwrap(), 0);
+    assert_eq!(reader.seek(SeekFrom::Current(10)).unwrap(), 10);
+    assert_eq!(reader.read(&mut [0u8; 1]).unwrap(), 0);
+    assert!(matches!(
+        reader.seek(SeekFrom::End(-1)),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput
+    ));
+}
+
+#[test]
+fn concat_reader_seeks_to_the_requested_offset() {
+    let parts: Vec<Box<Cursor<Vec<u8>>>> = vec![
+        Box::new(Cursor::new(b"abc".to_vec())),
+        Box::new(Cursor::new(b"defg".to_vec())),
+    ];
+    let mut reader = ConcatReader::new(parts).unwrap();
+    let mut byte = [0u8; 1];
+
+    reader.seek(SeekFrom::Start(2)).unwrap();
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(byte[0], b'c');
+
+    reader.seek(SeekFrom::Current(1)).unwrap();
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(byte[0], b'e');
+
+    reader.seek(SeekFrom::End(-2)).unwrap();
+    let mut tail = vec![];
+    reader.read_to_end(&mut tail).unwrap();
+    assert_eq!(tail, b"fg");
 }

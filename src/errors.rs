@@ -27,10 +27,7 @@ impl fmt::Display for ScrombleError {
                 write!(f, "An integer overflow occurred")
             }
             ScrombleError::OutfileIsInfile => {
-                write!(
-                    f,
-                    "Output file and input file must be different"
-                )
+                write!(f, "Output file and input file must be different")
             }
             ScrombleError::KeyDerivation(e) => {
                 write!(f, "Key derivation failed: {}", e)
@@ -38,7 +35,7 @@ impl fmt::Display for ScrombleError {
             ScrombleError::InvalidPadFactor(factor) => {
                 write!(
                     f,
-                    "Invalid --max-pad-factor {}: must be between 0 and 100",
+                    "Invalid --max-pad-factor {}: must be finite and nonnegative",
                     factor
                 )
             }
@@ -53,4 +50,3 @@ impl fmt::Debug for ScrombleError {
 }
 
 impl std::error::Error for ScrombleError {}
-

@@ -1,6 +1,5 @@
 #![deny(warnings)]
-use std::io::{SeekFrom,ErrorKind,Seek};
-use core::cmp::min;
+use std::io::{ErrorKind, Seek, SeekFrom};
 
 /// A seekable reader over a list of files, concatenated in argument order.
 pub(crate) struct ConcatReader<R: std::io::Read + std::io::Seek + ?Sized> {
@@ -28,7 +27,7 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> ConcatReader<R> {
                 final_parts.push(part);
             }
         }
-        assert_eq!(final_parts.len(),starts.len());
+        assert_eq!(final_parts.len(), starts.len());
         Ok(Self {
             parts: final_parts,
             starts,
@@ -39,8 +38,9 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> ConcatReader<R> {
     }
 
     fn idx_for(&self, pos: u64) -> usize {
-
-        min(self.starts.len()-1,self.starts.partition_point(|&v| v <= pos))
+        self.starts
+            .partition_point(|&start| start <= pos)
+            .saturating_sub(1)
     }
 }
 
@@ -51,7 +51,9 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> std::io::Read
         if buf.is_empty() || self.pos >= self.total {
             return Ok(0);
         }
-        if self.idx < self.parts.len()-1 && self.pos >= self.starts[self.idx+1] {
+        if self.idx + 1 < self.parts.len()
+            && self.pos >= self.starts[self.idx + 1]
+        {
             self.seek(SeekFrom::Start(self.pos))?;
         }
         let part = &mut self.parts[self.idx];
@@ -78,13 +80,23 @@ impl<R: std::io::Read + std::io::Seek + ?Sized> std::io::Seek
                 "seek before the start of the stream",
             ));
         }
+        if target > u64::MAX as i128 {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "seek past the end of the address space",
+            ));
+        }
         let pos = target as u64;
+        if self.parts.is_empty() {
+            self.pos = pos;
+            return Ok(pos);
+        }
         let idx = self.idx_for(pos);
-        self.parts[idx].seek(SeekFrom::Start(self.pos - self.starts[idx]))?;
-        self.pos = pos;
+        let offset = pos - self.starts[idx];
+        self.parts[idx].seek(SeekFrom::Start(offset))?;
         self.idx = idx;
+        self.pos = pos;
 
         Ok(self.pos)
     }
 }
-
