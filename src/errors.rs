@@ -20,6 +20,7 @@ impl fmt::Display for ScrombleError {
             ScrombleError::BadHmac => {
                 write!(f, "Ciphertext has an invalid HMAC")
             }
+            // TODO: I don't think this should be here at all
             ScrombleError::BadLength => {
                 write!(
                     f,
@@ -36,7 +37,7 @@ impl fmt::Display for ScrombleError {
             ScrombleError::OutfileIsInfile => {
                 write!(
                     f,
-                    "The output file is the input file; refusing to destroy it"
+                    "Output file and input file must be different"
                 )
             }
             ScrombleError::KeyDerivation(e) => {
@@ -45,7 +46,7 @@ impl fmt::Display for ScrombleError {
             ScrombleError::InvalidPadFactor(factor) => {
                 write!(
                     f,
-                    "Invalid --max-pad-factor {}: must be between 0 and 100                      (without the flag, the scale is between 0.2 and 1.0)",
+                    "Invalid --max-pad-factor {}: must be between 0 and 100",
                     factor
                 )
             }
@@ -60,3 +61,4 @@ impl fmt::Debug for ScrombleError {
 }
 
 impl std::error::Error for ScrombleError {}
+
