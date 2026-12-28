@@ -10,6 +10,18 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        scromble = pkgs.rustPlatform.buildRustPackage rec {
+          pname = "scromble";
+          version = if (self ? rev) then self.rev else "dirty";
+          src = self;
+          cargoLock.lockFile = ./Cargo.lock;
+          meta = {
+            description = "A no-nonsense single-file encryptor with data authentication";
+            homepage = "https://github.com/joedoyle/scromble";
+            license = pkgs.lib.licenses.agpl3Plus;
+            mainProgram = "scromble";
+          };
+        };
       in {
         devShells.default = pkgs.mkShell {
           packages = [
@@ -21,17 +33,9 @@
           RUST_BACKTRACE = "full";
         };
 
-        packages.default = pkgs.rustPlatform.buildRustPackage rec {
-          pname = "scromble";
-          version = if (self ? rev) then self.rev else "dirty";
-          src = self;
-          cargoLock.lockFile = ./Cargo.lock;
-          meta = {
-            description = "A no-nonsense single-file encryptor with data authentication";
-            homepage = "https://github.com/joedoyle/scromble";
-            license = pkgs.lib.licenses.agpl3Plus;
-            mainProgram = "scromble";
-          };
+        packages = {
+          inherit scromble;
+          default = scromble;
         };
       }
     );
