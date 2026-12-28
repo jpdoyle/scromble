@@ -1,3 +1,4 @@
+#![deny(warnings)]
 use crate::chacha::CipherState;
 use crate::errors::ScrombleError;
 use generic_array::{ArrayLength, GenericArray};
@@ -21,7 +22,7 @@ pub(crate) fn argon2id_config() -> argon2::Params {
 
 pub(crate) fn key2b<N>(
     k: &[u8; 64],
-    data: &[&[u8; ROOT_KEY_LEN]],
+    data: &[&[u8]],
 ) -> GenericArray<u8, N>
 where
     N: ArrayLength<u8> + IsLessOrEqual<U64>,
@@ -116,7 +117,7 @@ impl RootKey {
         };
 
         let mut rk =
-            key2b::<U64>(&[0u8; 64], &["root".as_bytes(), &rk_i, &rk_id]);
+            key2b::<U64>(&[0u8; 64], &["root".as_bytes(), &rk_i.0, &rk_id.0]);
         let ret = Self(SecretBox::<RootKeyInner>::init_with_mut(|r| {
             r.0.copy_from_slice(rk.as_slice());
         }));

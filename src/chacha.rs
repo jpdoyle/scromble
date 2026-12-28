@@ -1,3 +1,4 @@
+#![deny(warnings)]
 use crate::errors::ScrombleError;
 use core::cmp::min;
 use secrecy::{ExposeSecret, SecretBox};
