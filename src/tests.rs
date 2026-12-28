@@ -219,9 +219,11 @@ fn short_headers_are_rejected() {
                 err.downcast_ref::<ScrombleError>(),
                 Some(ScrombleError::TooShort)
             ),
-            "len = {len}: {err}"
+            "len = {}: {}",
+            len,
+            err
         );
-        assert!(output.is_empty(), "len = {len}");
+        assert!(output.is_empty(), "len = {}", len);
     }
 }
 
