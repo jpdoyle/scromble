@@ -38,8 +38,9 @@ the program, and if you redirect `stdout` to a file causes bytes to be
 interpreted as UTF-8, then converted to UTF-16le with a byte order
 marker and some extra data. I'm working on understanding how on earth
 to deal with that, but for now, please use
-`scromble encrypt <infile> <outfile>`
-and `scromble decrypt <infile> <outfile>`.
+`scromble encrypt <infile> <outfile>`,
+`scromble decrypt <infile> <outfile>`,
+and `scromble decrypt-concat <infiles...> --outfile <outfile>`.
 
 Example usage
 =============
@@ -56,7 +57,20 @@ Example usage
     $ diff -b mydata.enc*
     # should fail, leaving mydata3.txt empty
     $ echo notmypassword | scromble decrypt mydata.enc2 >mydata3.txt
-    Error: Ciphertext has an incorrect HMAC
+    Error: Ciphertext has an invalid HMAC
+
+A large ciphertext can also be split into parts and decrypted out of
+the parts, concatenated in argument order (the destination can be
+stdout as shown here, or `--outfile`):
+
+    $ echo mypassword | scromble encrypt mydata.txt >mydata.enc
+    $ cp mydata.txt mydata.orig
+    $ rm mydata.txt
+    $ split -b 1M - mydata.enc.part-
+    $ rm mydata.enc
+    $ echo mypassword | scromble decrypt-concat mydata.enc.part-* >mydata.txt
+    # should be empty
+    $ diff mydata.orig mydata.txt
 
 What cryptography does this use?
 ================================
