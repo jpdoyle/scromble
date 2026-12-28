@@ -77,11 +77,7 @@ enum Command {
         outfile: Option<PathBuf>,
     },
 
-    /// Concatenate the given files, check the MAC over the concatenation,
-    /// and decrypt it. Returns a nonzero error if anything fails.
-    /// A use pattern is `split`-part ciphertexts:
-    /// `scromble encrypt <big-file> | split - file.enc.part-`, then
-    /// `scromble decrypt-concat file.enc.part-*`.
+    /// Decrypt several files as a single concatenated ciphertext
     DecryptConcat {
         /// The files to be checked and decrypted, concatenated in
         /// argument order
@@ -114,11 +110,8 @@ enum Command {
     },
 }
 
-/// Refuse an `outfile` that spells, resolves, or links to the open input
-/// file. The operation's opener calls this right before the destination
-/// is opened for writing, so `File::create` can never truncate the
-/// still-open input. Same path spelled two ways and symlinks via
-/// canonicalization; on Unix, also hardlinks via the device and inode
+/// Refuse an `outfile` that appears to be the same as the open input
+/// file. On Unix, also checks for hardlinks via the device and inode
 /// numbers.
 fn check_outfile_is_not_infile<'a, I>(
     in_paths: I,

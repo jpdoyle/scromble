@@ -147,6 +147,9 @@ fn enc_dec_short_trailing_segment() {
     }
 }
 
+/// (I'm pretty sure this description is incorrect slop, CC I believe
+/// implicitly excludes the mac)
+///
 /// DESIGN.md's decryption procedure, pass 2, clamps the decoded length
 /// (`length(PT) := min(supposed_len,length(CC)-8)`); the implementation
 /// clamps tighter, to what the keystreamed file can actually carry (see
