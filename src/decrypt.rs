@@ -3,21 +3,10 @@ use crate::errors::ScrombleError;
 use crate::hmac_table::{HmacTable, HMAC_SIZE};
 use crate::keys::{Nonce, Passphrase, RootKey, Salt};
 use core::cmp::min;
-use std::io::{Seek, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::mpsc;
 use std::thread;
 use zeroize::Zeroize;
-
-/// Check the header `SB||NB` that the first block returned by
-/// `HmacTable::next` has to start with, and return the ciphertext behind it.
-/// A block too short to hold the header is a format-level rejection, not an
-/// out-of-bounds slice.
-pub(crate) fn strip_header<'a>(
-    block: &'a mut [u8],
-    salt: &Salt,
-    nonce: &Nonce,
-) -> Result<&'a mut [u8], ScrombleError> {
-}
 
 /// How many bytes of an `available`-byte block still belong to the plaintext.
 pub(crate) fn output_amount_to_write(
